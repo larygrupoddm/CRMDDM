@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  Database,
   FileText,
   Layers,
   LayoutDashboard,
@@ -218,10 +219,27 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
-              {store.agreements.length} acordo(s) na base
-            </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void store.syncToSupabase()}
+              disabled={store.syncing}
+              title={
+                store.isSupabaseActive
+                  ? 'Sincronizar todos os acordos com o Supabase'
+                  : 'Enviar informações salvas para o banco de dados Supabase'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 ${
+                store.isSupabaseActive
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-[#0B1F3A]/20 bg-[#F2F6FB] text-[#0B1F3A] hover:bg-[#E6EDF6]'
+              }`}
+            >
+              <Database className={`h-3.5 w-3.5 ${store.syncing ? 'animate-pulse' : ''}`} />
+              <span className="hidden sm:inline">
+                {store.syncing ? 'Enviando...' : 'Enviar p/ banco'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={handleOpenCreate}
@@ -289,8 +307,9 @@ export default function App() {
                 agreements={store.agreements}
                 backendStatus={store.backendStatus}
                 isSupabaseActive={store.isSupabaseActive}
+                syncing={store.syncing}
                 onRefreshBackend={store.refreshBackendStatus}
-                onMigrateLocalToSupabase={store.migrateLocalToSupabase}
+                onSyncToSupabase={store.syncToSupabase}
                 onRestoreBackup={store.restoreFromBackup}
                 onClearAll={store.clearAllData}
               />

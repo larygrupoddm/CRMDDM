@@ -54,6 +54,7 @@ export interface CRMToast {
 export function useCRMStore() {
   const [agreements, setAgreements] = useState<Agreement[]>(() => loadLocalAgreements());
   const [loading, setLoading] = useState<boolean>(true);
+  const [syncing, setSyncing] = useState<boolean>(false);
   const [toasts, setToasts] = useState<CRMToast[]>([]);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>({
     provider: 'local',
@@ -564,15 +565,61 @@ export function useCRMStore() {
     [isSupabaseActive, pushToast],
   );
 
-  const migrateLocalToSupabase = useCallback(async () => {
-    if (!isSupabaseActive) return;
-    const localItems = loadLocalAgreements();
-    if (localItems.length === 0) {
-      pushToast('info', 'Nenhum dado local encontrado para migrar.');
-      return;
+  const syncToSupabase = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const localStored = loadLocalAgreements();
+      // Une acordos em memória com eventuais registros ainda salvos localmente
+      const byId = new Map<string, Agreement>();
+      for (const a of localStored) byId.set(a.id, a);
+      for (const a of agreements) byId.set(a.id, a);
+      const payload = Array.from(byId.values());
+
+      const res = await fetch('/api/backup/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agreements: payload }),
+      });
+      const data = (await res.json()) as {
+        agreements?: Agreement[];
+        syncedCount?: number;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        setBackendStatus((prev) => ({
+          ...prev,
+          tablesReady: false,
+          checking: false,
+          error: data.error || 'Erro ao enviar dados para o Supabase.',
+        }));
+        pushToast('error', data.error || 'Erro ao enviar dados para o Supabase.');
+        return;
+      }
+
+      const today = getTodayISO();
+      const merged = (data.agreements || []).map((a) => normalizeAgreementStatuses(a, today));
+      setAgreements(merged);
+      setBackendStatus({
+        provider: 'supabase',
+        configured: true,
+        tablesReady: true,
+        checking: false,
+      });
+      pushToast(
+        'success',
+        `${data.syncedCount ?? payload.length} acordo(s) enviado(s) e sincronizado(s) com o Supabase!`,
+      );
+    } catch {
+      pushToast('error', 'Falha de comunicação com o servidor ao enviar dados para o Supabase.');
+    } finally {
+      setSyncing(false);
     }
-    await restoreFromBackup(localItems);
-  }, [isSupabaseActive, pushToast, restoreFromBackup]);
+  }, [agreements, pushToast]);
+
+  const migrateLocalToSupabase = useCallback(async () => {
+    await syncToSupabase();
+  }, [syncToSupabase]);
 
   const clearAllData = useCallback(async () => {
     if (isSupabaseActive) {
@@ -598,9 +645,11 @@ export function useCRMStore() {
   return {
     agreements,
     loading,
+    syncing,
     backendStatus,
     isSupabaseActive,
     refreshBackendStatus,
+    syncToSupabase,
     migrateLocalToSupabase,
     toasts,
     dismissToast,

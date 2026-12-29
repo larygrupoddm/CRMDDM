@@ -24,8 +24,9 @@ interface BackupPageProps {
   agreements: Agreement[];
   backendStatus: BackendStatus;
   isSupabaseActive: boolean;
+  syncing: boolean;
   onRefreshBackend: (showFeedback?: boolean) => Promise<void>;
-  onMigrateLocalToSupabase: () => Promise<void>;
+  onSyncToSupabase: () => Promise<void>;
   onRestoreBackup: (agreements: Agreement[]) => void | Promise<void>;
   onClearAll: () => void | Promise<void>;
 }
@@ -34,8 +35,9 @@ export function BackupPage({
   agreements,
   backendStatus,
   isSupabaseActive,
+  syncing,
   onRefreshBackend,
-  onMigrateLocalToSupabase,
+  onSyncToSupabase,
   onRestoreBackup,
   onClearAll,
 }: BackupPageProps) {
@@ -128,7 +130,7 @@ export function BackupPage({
             <button
               type="button"
               onClick={() => void onRefreshBackend(true)}
-              disabled={backendStatus.checking}
+              disabled={backendStatus.checking || syncing}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw
@@ -136,16 +138,15 @@ export function BackupPage({
               />
               Verificar conexão
             </button>
-            {isSupabaseActive && (
-              <button
-                type="button"
-                onClick={() => void onMigrateLocalToSupabase()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#132C50] whitespace-nowrap"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Enviar dados locais p/ Supabase
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void onSyncToSupabase()}
+              disabled={syncing}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#132C50] disabled:opacity-60 whitespace-nowrap"
+            >
+              <Upload className={`h-3.5 w-3.5 ${syncing ? 'animate-pulse' : ''}`} />
+              {syncing ? 'Enviando...' : 'Enviar para o Supabase'}
+            </button>
           </div>
         </div>
 

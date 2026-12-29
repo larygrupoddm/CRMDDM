@@ -32,22 +32,55 @@ const __dirname = path.dirname(__filename);
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-function getSupabaseCredentials(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || '').trim();
+function getSupabaseCredentials(): {
+  url: string;
+  key: string;
+  rawUrlInvalid?: string;
+  keyLooksLikeAnon?: boolean;
+} | null {
+  const rawUrl = (process.env.SUPABASE_URL || '').trim().replace(/^["']|["']$/g, '');
   const key = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
     process.env.SUPABASE_ANON_KEY ||
     ''
-  ).trim();
+  )
+    .trim()
+    .replace(/^["']|["']$/g, '');
+
   if (
-    !url ||
+    !rawUrl ||
     !key ||
-    url === 'MY_SUPABASE_URL' ||
+    rawUrl === 'MY_SUPABASE_URL' ||
     key === 'MY_SUPABASE_SERVICE_ROLE_KEY'
   ) {
     return null;
   }
-  return { url, key };
+
+  // Normaliza URL caso tenha barra final ou /rest/v1
+  const url = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+  const rawUrlInvalid =
+    !/^https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?$/i.test(url) ||
+    url.includes('supabase.com/dashboard')
+      ? 'O SUPABASE_URL deve ser a Project URL (ex.: https://seuprojeto.supabase.co), não o link do painel.'
+      : undefined;
+
+  let keyLooksLikeAnon = false;
+  if (key.startsWith('sb_publishable_')) {
+    keyLooksLikeAnon = true;
+  } else if (key.split('.').length === 3) {
+    try {
+      const payloadJson = Buffer.from(key.split('.')[1], 'base64url').toString('utf8');
+      const payload = JSON.parse(payloadJson) as { role?: string };
+      if (payload.role === 'anon') {
+        keyLooksLikeAnon = true;
+      }
+    } catch {
+      // ignora payload não-decodificável
+    }
+  }
+
+  return { url, key, rawUrlInvalid, keyLooksLikeAnon };
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -55,7 +88,7 @@ let cachedCredKey = '';
 
 function getSupabase(): SupabaseClient | null {
   const creds = getSupabaseCredentials();
-  if (!creds) return null;
+  if (!creds || creds.rawUrlInvalid) return null;
   const credKey = `${creds.url}:${creds.key.slice(0, 12)}`;
   if (cachedClient && cachedCredKey === credKey) {
     return cachedClient;
@@ -65,6 +98,36 @@ function getSupabase(): SupabaseClient | null {
   });
   cachedCredKey = credKey;
   return cachedClient;
+}
+
+function diagnoseSupabaseError(
+  error: { code?: string; message?: string; details?: string; hint?: string },
+  keyLooksLikeAnon?: boolean,
+): string {
+  const code = error.code || '';
+  const msg = (error.message || '').toLowerCase();
+
+  if (code === '42501' || msg.includes('permission denied') || msg.includes('row-level security')) {
+    return keyLooksLikeAnon
+      ? 'Permissão negada (42501): você colocou a chave pública/anon. Use a chave service_role (ou secret) em SUPABASE_SERVICE_ROLE_KEY.'
+      : 'Permissão negada pelo Supabase (42501). Verifique se SUPABASE_SERVICE_ROLE_KEY é a chave service_role/secret do projeto.';
+  }
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache') ||
+    msg.includes('relation')
+  ) {
+    return 'As tabelas ainda não foram encontradas no Supabase. Execute o script SQL (schema.sql) no SQL Editor.';
+  }
+  if (msg.includes('invalid api key') || msg.includes('jwt') || code === 'PGRST301') {
+    return 'Chave inválida (SUPABASE_SERVICE_ROLE_KEY). Copie novamente a chave service_role em Project Settings > API.';
+  }
+  if (msg.includes('fetch failed') || msg.includes('enotfound')) {
+    return 'Não foi possível alcançar o endereço SUPABASE_URL. Confira se a Project URL está correta (https://xxxx.supabase.co).';
+  }
+  return `Erro do Supabase${code ? ` (${code})` : ''}: ${error.message || 'falha desconhecida.'}`;
 }
 
 interface AgreementRow {
@@ -435,8 +498,8 @@ async function startServer() {
   });
 
   app.get('/api/status', async (_req, res) => {
-    const supabase = getSupabase();
-    if (!supabase) {
+    const creds = getSupabaseCredentials();
+    if (!creds) {
       res.json({
         provider: 'local',
         configured: false,
@@ -444,20 +507,25 @@ async function startServer() {
       });
       return;
     }
+    if (creds.rawUrlInvalid) {
+      res.json({
+        provider: 'supabase',
+        configured: true,
+        tablesReady: false,
+        error: creds.rawUrlInvalid,
+      });
+      return;
+    }
+    const supabase = getSupabase()!;
     try {
       const { error } = await supabase.from('agreements').select('id').limit(1);
       if (error) {
-        const missingTable =
-          error.code === '42P01' ||
-          error.message.toLowerCase().includes('relation') ||
-          error.message.toLowerCase().includes('schema cache');
         res.json({
           provider: 'supabase',
           configured: true,
           tablesReady: false,
-          error: missingTable
-            ? 'As tabelas ainda não foram criadas no Supabase. Execute o script SQL (supabase/schema.sql) no SQL Editor.'
-            : 'Não foi possível consultar o Supabase. Verifique SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.',
+          error: diagnoseSupabaseError(error, creds.keyLooksLikeAnon),
+          errorCode: error.code || undefined,
         });
         return;
       }
@@ -466,12 +534,15 @@ async function startServer() {
         configured: true,
         tablesReady: true,
       });
-    } catch {
+    } catch (err) {
       res.json({
         provider: 'supabase',
         configured: true,
         tablesReady: false,
-        error: 'Erro de conexão com o projeto Supabase.',
+        error: diagnoseSupabaseError(
+          { message: err instanceof Error ? err.message : String(err) },
+          creds.keyLooksLikeAnon,
+        ),
       });
     }
   });
@@ -853,6 +924,80 @@ async function startServer() {
     } catch (err) {
       console.error('POST return agreement error:', err);
       res.status(500).json({ error: 'Erro ao registrar devolução no Supabase.' });
+    }
+  });
+
+  app.post('/api/backup/sync', async (req, res) => {
+    const creds = getSupabaseCredentials();
+    if (!creds) {
+      res.status(503).json({
+        error: 'SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY não estão configuradas nos Secrets.',
+      });
+      return;
+    }
+    if (creds.rawUrlInvalid) {
+      res.status(400).json({ error: creds.rawUrlInvalid });
+      return;
+    }
+    const supabase = getSupabase()!;
+    try {
+      const { agreements } = req.body as { agreements?: Agreement[] };
+      if (!Array.isArray(agreements)) {
+        res.status(400).json({ error: 'Lista de acordos inválida.' });
+        return;
+      }
+
+      if (agreements.length > 0) {
+        const today = getTodayISO();
+        const normalized = agreements.map((a) => normalizeAgreementStatuses(a, today));
+
+        const { error: agErr } = await supabase
+          .from('agreements')
+          .upsert(normalized.map(mapAgreementToRow), { onConflict: 'id' });
+        if (agErr) {
+          res.status(500).json({ error: diagnoseSupabaseError(agErr, creds.keyLooksLikeAnon) });
+          return;
+        }
+
+        const instRows = normalized.flatMap((a) =>
+          a.installments.map((inst) => mapInstallmentToRow({ ...inst, agreementId: a.id })),
+        );
+        if (instRows.length > 0) {
+          const { error: instErr } = await supabase
+            .from('installments')
+            .upsert(instRows, { onConflict: 'id' });
+          if (instErr) {
+            res.status(500).json({ error: diagnoseSupabaseError(instErr, creds.keyLooksLikeAnon) });
+            return;
+          }
+        }
+
+        const logRows = normalized.flatMap((a) =>
+          (a.auditLog || []).map((entry) => mapAuditToRow(a.id, entry)),
+        );
+        if (logRows.length > 0) {
+          const { error: logErr } = await supabase
+            .from('agreement_audit_logs')
+            .upsert(logRows, { onConflict: 'id' });
+          if (logErr) {
+            res.status(500).json({ error: diagnoseSupabaseError(logErr, creds.keyLooksLikeAnon) });
+            return;
+          }
+        }
+      }
+
+      const merged = await fetchAllAgreements(supabase);
+      res.json({ agreements: merged, syncedCount: agreements.length });
+    } catch (err) {
+      console.error('POST /api/backup/sync error:', err);
+      res.status(500).json({
+        error: diagnoseSupabaseError(
+          err instanceof Error
+            ? { message: err.message }
+            : (err as { code?: string; message?: string }),
+          creds.keyLooksLikeAnon,
+        ),
+      });
     }
   });
 
