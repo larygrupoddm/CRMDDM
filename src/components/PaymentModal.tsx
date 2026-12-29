@@ -169,7 +169,21 @@ export function PaymentModal({
         <div className="flex items-start gap-2.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
           <span>
-            {isCrossMonth ? (
+            {agreement.cancelled ? (
+              agreement.autoCancelled ? (
+                <>
+                  Este acordo está cancelado automaticamente. O pagamento será registrado em{' '}
+                  <strong>{formatMonthLabel(paymentMonthKey, false)}</strong> e, se não houver outra
+                  parcela vencida há 10+ dias, o acordo será reativado automaticamente.
+                </>
+              ) : (
+                <>
+                  Este acordo está cancelado manualmente. O pagamento será contabilizado no relatório
+                  de <strong>{formatMonthLabel(paymentMonthKey, false)}</strong>; se todas as
+                  parcelas forem quitadas, o acordo passa para <strong>PAGO</strong>.
+                </>
+              )
+            ) : isCrossMonth ? (
               <>
                 Este pagamento será contabilizado no relatório de{' '}
                 <strong>{formatMonthLabel(paymentMonthKey, false)}</strong> como recebimento de acordo

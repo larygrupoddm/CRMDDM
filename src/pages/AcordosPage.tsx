@@ -29,7 +29,11 @@ import {
   maskCpf,
   onlyDigits,
 } from '../utils/formatters';
-import { calculateAgreementMetrics, STATUS_LABELS } from '../utils/financial';
+import {
+  calculateAgreementMetrics,
+  getNextPayableInstallment,
+  STATUS_LABELS,
+} from '../utils/financial';
 import {
   exportAgreementsToCsv,
   exportAgreementsToExcel,
@@ -373,18 +377,20 @@ export function AcordosPage({
                         >
                           <Edit3 className="h-4 w-4" />
                         </button>
-                        {!agreement.cancelled && !agreement.returned && metrics.nextInstallment && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onPayInstallment(agreement, metrics.nextInstallment!)
-                            }
-                            title={`Registrar pagamento (${metrics.nextInstallment.label})`}
-                            className="rounded p-1.5 text-[#15803D] hover:bg-emerald-50"
-                          >
-                            <CalendarCheck className="h-4 w-4" />
-                          </button>
-                        )}
+                        {(() => {
+                          const payableInst = getNextPayableInstallment(agreement);
+                          if (!payableInst) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onPayInstallment(agreement, payableInst)}
+                              title={`Registrar pagamento (${payableInst.label}${agreement.cancelled ? ' · acordo cancelado' : ''})`}
+                              className="rounded p-1.5 text-[#15803D] hover:bg-emerald-50"
+                            >
+                              <CalendarCheck className="h-4 w-4" />
+                            </button>
+                          );
+                        })()}
                         {!agreement.returned && (
                           <button
                             type="button"

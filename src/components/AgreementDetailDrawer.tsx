@@ -246,7 +246,8 @@ export function AgreementDetailDrawer({
                 <span className="font-money font-semibold text-red-700">
                   {formatBRL(metrics.cancelledLoss)}
                 </span>
-                . Pagamentos anteriores permanecem preservados nos relatórios mensais.
+                . Pagamentos anteriores permanecem preservados e você ainda pode registrar
+                pagamento nas parcelas abaixo caso o cliente pague.
               </p>
             </div>
           )}
@@ -347,7 +348,10 @@ export function AgreementDetailDrawer({
                       Boolean(agreement.cancelled || agreement.returned),
                     );
                     const canPay =
-                      effectiveStatus === 'PENDENTE' || effectiveStatus === 'VENCIDA';
+                      !agreement.returned &&
+                      (effectiveStatus === 'PENDENTE' ||
+                        effectiveStatus === 'VENCIDA' ||
+                        effectiveStatus === 'CANCELADA');
 
                     return (
                       <tr key={inst.id} className="hover:bg-slate-50/70">
@@ -392,7 +396,7 @@ export function AgreementDetailDrawer({
                             </span>
                           ) : (
                             <span className="text-xs text-slate-400 whitespace-nowrap">
-                              Cancelada
+                              Devolvida
                             </span>
                           )}
                         </td>

@@ -275,7 +275,7 @@ export function BackupPage({
           <li>• Row Level Security (RLS) ativado nas 3 tabelas do Supabase, bloqueando acesso anônimo direto pelo navegador.</li>
           <li>• CPFs são exibidos mascarados por padrão (***.000.000-**) nas listagens e relatórios.</li>
           <li>• Acordos cancelados nunca são excluídos definitivamente, preservando o histórico financeiro.</li>
-          <li>• Validação no servidor impede pagamento duplicado ou lançamento em acordo cancelado.</li>
+          <li>• Validação no servidor impede pagamento duplicado ou lançamento em contrato devolvido (acordos cancelados aceitam baixa de pagamento).</li>
         </ul>
       </section>
 

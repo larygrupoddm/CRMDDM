@@ -8,6 +8,7 @@ import type {
   Installment,
 } from '../src/types/crm.ts';
 import {
+  applyInstallmentPayment,
   createAgreementFromForm,
   normalizeAgreementStatuses,
 } from '../src/utils/financial.ts';
@@ -717,84 +718,85 @@ export function createApiApp(): Express {
         res.status(404).json({ error: 'Acordo não encontrado.' });
         return;
       }
-      if (existing.cancelled || existing.returned) {
-        res.status(409).json({
-          error: existing.returned
-            ? 'Não é possível registrar pagamento em um contrato devolvido.'
-            : 'Não é possível registrar pagamento em um acordo cancelado.',
-        });
-        return;
-      }
 
-      const inst = existing.installments.find((i) => i.id === installmentId);
-      if (!inst) {
-        res.status(404).json({ error: 'Parcela não encontrada.' });
-        return;
-      }
-      if (inst.status === 'PAGA') {
-        res.status(409).json({ error: 'Esta parcela já foi paga anteriormente.' });
-        return;
-      }
-      if (inst.status === 'CANCELADA') {
-        res.status(409).json({ error: 'Não é possível pagar uma parcela cancelada.' });
-        return;
-      }
-
-      const cleanDate = (paymentDate || getTodayISO()).slice(0, 10);
-      const cleanAmount = roundBRL(Number(receivedAmount));
-      if (cleanAmount <= 0) {
-        res.status(400).json({ error: 'Valor recebido deve ser maior que zero.' });
-        return;
-      }
-
+      const today = getTodayISO();
       const now = getNowISO();
+      const cleanDate = (paymentDate || today).slice(0, 10);
+      const cleanAmount = roundBRL(Number(receivedAmount));
+
+      const result = applyInstallmentPayment(
+        existing,
+        installmentId,
+        cleanDate,
+        cleanAmount,
+        paymentNotes || '',
+        today,
+        now,
+      );
+
+      if (result.error || !result.updated || !result.installment) {
+        const statusCode =
+          result.error === 'Parcela não encontrada.'
+            ? 404
+            : result.error?.includes('maior que zero')
+            ? 400
+            : 409;
+        res.status(statusCode).json({ error: result.error || 'Erro ao registrar pagamento.' });
+        return;
+      }
+
+      const paidInst = result.updated.installments.find((i) => i.id === installmentId);
+      if (!paidInst) {
+        res.status(500).json({ error: 'Erro ao atualizar parcela.' });
+        return;
+      }
+
       const { error: instErr } = await supabase
         .from('installments')
         .update({
           status: 'PAGA',
-          payment_date: cleanDate,
-          received_amount: cleanAmount,
-          payment_notes: (paymentNotes || '').trim() || null,
-          paid_at: now,
+          payment_date: paidInst.paymentDate,
+          received_amount: paidInst.receivedAmount,
+          payment_notes: paidInst.paymentNotes || null,
+          paid_at: paidInst.paidAt || now,
         })
         .eq('id', installmentId)
         .eq('agreement_id', agreementId)
-        .neq('status', 'PAGA')
-        .neq('status', 'CANCELADA');
+        .neq('status', 'PAGA');
       if (instErr) throw instErr;
 
-      const simulated: Agreement = normalizeAgreementStatuses(
-        {
-          ...existing,
-          installments: existing.installments.map((i) =>
-            i.id === installmentId
-              ? {
-                  ...i,
-                  status: 'PAGA',
-                  paymentDate: cleanDate,
-                  receivedAmount: cleanAmount,
-                  paidAt: now,
-                }
-              : i,
-          ),
-        },
-        getTodayISO(),
-      );
+      // Caso o acordo tenha sido reativado de cancelamento automático, restaura as parcelas em aberto
+      if (result.restoredInstallments && result.restoredInstallments.length > 0) {
+        for (const r of result.restoredInstallments) {
+          const { error: restoreErr } = await supabase
+            .from('installments')
+            .update({ status: r.status })
+            .eq('id', r.id)
+            .eq('agreement_id', agreementId)
+            .neq('status', 'PAGA');
+          if (restoreErr) throw restoreErr;
+        }
+      }
 
-      await supabase
+      const { error: agErr } = await supabase
         .from('agreements')
-        .update({ status: simulated.status, updated_at: now })
+        .update({
+          status: result.updated.status,
+          cancelled: result.updated.cancelled,
+          cancelled_at: result.updated.cancelledAt,
+          cancellation_reason: result.updated.cancellationReason,
+          auto_cancelled: result.updated.autoCancelled,
+          updated_at: now,
+        })
         .eq('id', agreementId);
+      if (agErr) throw agErr;
 
-      const logEntry: AuditEntry = {
-        id: generateId('log'),
-        timestamp: now,
-        action: 'PAGAMENTO',
-        description: `${inst.label} marcada como paga em ${formatDateBR(cleanDate)} no valor de ${formatBRL(cleanAmount)}.`,
-      };
-      await supabase
-        .from('agreement_audit_logs')
-        .insert(mapAuditToRow(agreementId, logEntry));
+      const logEntry = result.updated.auditLog[0];
+      if (logEntry) {
+        await supabase
+          .from('agreement_audit_logs')
+          .insert(mapAuditToRow(agreementId, logEntry));
+      }
 
       const updated = await fetchAgreementById(supabase, agreementId);
       res.json({ agreement: updated });

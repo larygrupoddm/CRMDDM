@@ -12,6 +12,7 @@ import {
   addDaysISO,
   addMonthsWithDay,
   diffDaysISO,
+  formatBRL,
   formatDateBR,
   formatMonthLabel,
   generateId,
@@ -315,6 +316,154 @@ export function normalizeAgreementStatuses(
   return {
     ...updated,
     status: metrics.computedStatus,
+  };
+}
+
+/**
+ * Retorna a próxima parcela que pode receber baixa de pagamento.
+ * Inclui parcelas de acordos cancelados (exceto contratos devolvidos).
+ */
+export function getNextPayableInstallment(agreement: Agreement): Installment | null {
+  if (agreement.returned) return null;
+  const unpaid = [...agreement.installments]
+    .filter((i) => i.status !== 'PAGA')
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.number - b.number);
+  return unpaid[0] || null;
+}
+
+export interface PaymentApplicationResult {
+  error?: string;
+  updated?: Agreement;
+  installment?: Installment;
+  wasCancelled?: boolean;
+  reactivated?: boolean;
+  fullyPaid?: boolean;
+  restoredInstallments?: Installment[];
+}
+
+/**
+ * Registra o pagamento de uma parcela (inclusive em acordos cancelados).
+ * - Se o acordo estava cancelado automaticamente (10 dias após o vencimento) e nenhuma outra
+ *   parcela em aberto continua vencida há 10+ dias, reativa o acordo e restaura as parcelas futuras.
+ * - Se o acordo estava cancelado manualmente e todas as parcelas ficarem pagas, marca como PAGO.
+ * - Se o acordo estava cancelado manualmente e ainda restarem parcelas em aberto, mantém o acordo
+ *   CANCELADO com as demais parcelas fora da previsão, permitindo novas baixas se necessário.
+ */
+export function applyInstallmentPayment(
+  agreement: Agreement,
+  installmentId: string,
+  paymentDate: string,
+  receivedAmount: number,
+  paymentNotes: string,
+  todayISO: string = getTodayISO(),
+  nowISO: string = getNowISO(),
+): PaymentApplicationResult {
+  if (agreement.returned) {
+    return { error: 'Não é possível registrar pagamento em um contrato devolvido.' };
+  }
+
+  const target = agreement.installments.find((i) => i.id === installmentId);
+  if (!target) {
+    return { error: 'Parcela não encontrada.' };
+  }
+  if (target.status === 'PAGA') {
+    return { error: 'Esta parcela já foi paga anteriormente.' };
+  }
+
+  const cleanDate = (paymentDate || todayISO).slice(0, 10);
+  const cleanAmount = roundBRL(Number(receivedAmount));
+  if (cleanAmount <= 0) {
+    return { error: 'O valor efetivamente recebido deve ser maior que zero.' };
+  }
+
+  const wasCancelled = Boolean(agreement.cancelled);
+  const wasAutoCancelled = Boolean(agreement.cancelled && agreement.autoCancelled);
+
+  let nextInstallments: Installment[] = agreement.installments.map((inst) =>
+    inst.id === installmentId
+      ? {
+          ...inst,
+          status: 'PAGA' as const,
+          paymentDate: cleanDate,
+          receivedAmount: cleanAmount,
+          paymentNotes: paymentNotes.trim() || null,
+          paidAt: nowISO,
+        }
+      : inst,
+  );
+
+  const allPaid =
+    nextInstallments.length > 0 && nextInstallments.every((i) => i.status === 'PAGA');
+
+  let nextCancelled = wasCancelled;
+  let nextCancelledAt = agreement.cancelledAt;
+  let nextCancellationReason = agreement.cancellationReason;
+  let nextAutoCancelled = Boolean(agreement.autoCancelled);
+  let reactivated = false;
+  const restoredInstallments: Installment[] = [];
+
+  if (wasCancelled && allPaid) {
+    nextCancelled = false;
+    nextCancelledAt = null;
+    nextCancellationReason = null;
+    nextAutoCancelled = false;
+    reactivated = true;
+  } else if (wasAutoCancelled) {
+    const stillExpired = nextInstallments.some(
+      (i) => i.status !== 'PAGA' && diffDaysISO(todayISO, i.dueDate) >= AUTO_CANCEL_DAYS_AFTER_DUE,
+    );
+    if (!stillExpired) {
+      nextCancelled = false;
+      nextCancelledAt = null;
+      nextCancellationReason = null;
+      nextAutoCancelled = false;
+      reactivated = true;
+      nextInstallments = nextInstallments.map((i) => {
+        if (i.status === 'PAGA') return i;
+        const restoredStatus: InstallmentStatus =
+          i.dueDate < todayISO ? 'VENCIDA' : 'PENDENTE';
+        const restored: Installment = { ...i, status: restoredStatus };
+        restoredInstallments.push(restored);
+        return restored;
+      });
+    }
+  }
+
+  let suffix = '';
+  if (wasCancelled && allPaid) {
+    suffix = ' (acordo quitado e reativado como PAGO)';
+  } else if (reactivated) {
+    suffix = ' (acordo reativado automaticamente após pagamento)';
+  } else if (wasCancelled) {
+    suffix = ' (pagamento registrado em acordo cancelado)';
+  }
+
+  const logEntry = {
+    id: generateId('log'),
+    timestamp: nowISO,
+    action: 'PAGAMENTO' as const,
+    description: `${target.label} marcada como paga em ${formatDateBR(cleanDate)} no valor de ${formatBRL(cleanAmount)}${suffix}.`,
+  };
+
+  const candidate: Agreement = {
+    ...agreement,
+    cancelled: nextCancelled,
+    cancelledAt: nextCancelledAt,
+    cancellationReason: nextCancellationReason,
+    autoCancelled: nextAutoCancelled,
+    updatedAt: nowISO,
+    installments: nextInstallments,
+    auditLog: [logEntry, ...(agreement.auditLog || [])],
+  };
+
+  const updated = normalizeAgreementStatuses(candidate, todayISO);
+  return {
+    updated,
+    installment: target,
+    wasCancelled,
+    reactivated,
+    fullyPaid: allPaid,
+    restoredInstallments,
   };
 }
 

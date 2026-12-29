@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Agreement, AgreementEditInput, AgreementFormInput } from '../types/crm';
 import {
+  applyInstallmentPayment,
   createAgreementFromForm,
   normalizeAgreementStatuses,
 } from '../utils/financial';
@@ -335,23 +336,17 @@ export function useCRMStore() {
       setAgreements((prev) =>
         prev.map((ag) => {
           if (ag.id !== agreementId) return ag;
-          if (ag.cancelled || ag.returned) {
-            errMsg = ag.returned
-              ? 'Não é possível registrar pagamento em um contrato devolvido.'
-              : 'Não é possível registrar pagamento em um acordo cancelado.';
-            return ag;
-          }
-          const target = ag.installments.find((i) => i.id === installmentId);
-          if (!target) {
-            errMsg = 'Parcela não encontrada.';
-            return ag;
-          }
-          if (target.status === 'PAGA') {
-            errMsg = 'Esta parcela já foi paga anteriormente.';
-            return ag;
-          }
-          if (target.status === 'CANCELADA') {
-            errMsg = 'Não é possível pagar uma parcela cancelada.';
+          const result = applyInstallmentPayment(
+            ag,
+            installmentId,
+            paymentDate,
+            receivedAmount,
+            paymentNotes,
+            today,
+            now,
+          );
+          if (result.error || !result.updated || !result.installment) {
+            errMsg = result.error || 'Não foi possível registrar o pagamento.';
             return ag;
           }
 
@@ -360,36 +355,15 @@ export function useCRMStore() {
           const payMk = getMonthKey(paymentDate);
           const crossMonthNote =
             payMk !== originMk ? ' (contabilizado no mês efetivo do pagamento)' : '';
+          const statusNote = result.fullyPaid && result.wasCancelled
+            ? ' Acordo quitado e atualizado para PAGO.'
+            : result.reactivated
+            ? ' Acordo reativado automaticamente.'
+            : '';
 
           succeeded = true;
-          toastMsg = `${target.label} paga em ${formatDateBR(paymentDate)} — ${formatBRL(cleanAmount)}${crossMonthNote}.`;
-
-          const updated: Agreement = {
-            ...ag,
-            updatedAt: now,
-            installments: ag.installments.map((inst) =>
-              inst.id === installmentId
-                ? {
-                    ...inst,
-                    status: 'PAGA',
-                    paymentDate,
-                    receivedAmount: cleanAmount,
-                    paymentNotes: paymentNotes.trim() || null,
-                    paidAt: now,
-                  }
-                : inst,
-            ),
-            auditLog: [
-              {
-                id: generateId('log'),
-                timestamp: now,
-                action: 'PAGAMENTO',
-                description: `${target.label} marcada como paga em ${formatDateBR(paymentDate)} no valor de ${formatBRL(cleanAmount)}.`,
-              },
-              ...ag.auditLog,
-            ],
-          };
-          return normalizeAgreementStatuses(updated, today);
+          toastMsg = `${result.installment.label} paga em ${formatDateBR(paymentDate)} — ${formatBRL(cleanAmount)}${crossMonthNote}.${statusNote}`;
+          return result.updated;
         }),
       );
 
