@@ -1,4 +1,4 @@
-import {
+import type {
   Agreement,
   AgreementFormInput,
   AgreementStatus,
@@ -7,7 +7,7 @@ import {
   Installment,
   InstallmentStatus,
   PaymentReportRow,
-} from '../types/crm';
+} from '../types/crm.ts';
 import {
   addDaysISO,
   addMonthsWithDay,
@@ -21,7 +21,7 @@ import {
   onlyDigits,
   roundBRL,
   shiftMonthKey,
-} from './formatters';
+} from './formatters.ts';
 
 /** Prazo máximo em dias após o vencimento sem pagamento antes do cancelamento automático. */
 export const AUTO_CANCEL_DAYS_AFTER_DUE = 10;

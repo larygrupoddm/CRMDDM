@@ -51,6 +51,30 @@ export interface CRMToast {
   message: string;
 }
 
+async function readJsonSafe<T>(res: Response): Promise<T | null> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+  const text = await res.text();
+  if (!text.trim()) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function getApiErrorMessage(res: Response, fallback: string): string {
+  if (res.status === 404) {
+    return 'Rota da API (/api) não encontrada neste deploy. Publique a versão atualizada na Vercel para ativar a integração com o Supabase.';
+  }
+  if (res.status === 405) {
+    return 'Método não permitido na API (/api). Verifique se a versão mais recente foi publicada na Vercel.';
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
 export function useCRMStore() {
   const [agreements, setAgreements] = useState<Agreement[]>(() => loadLocalAgreements());
   const [loading, setLoading] = useState<boolean>(true);
@@ -85,16 +109,29 @@ export function useCRMStore() {
     setBackendStatus((prev) => ({ ...prev, checking: true }));
     try {
       const res = await fetch('/api/status');
-      if (!res.ok) {
-        throw new Error('Servidor API indisponível.');
+      const status = await readJsonSafe<Omit<BackendStatus, 'checking'> & { error?: string }>(res);
+      if (!res.ok || !status) {
+        const msg =
+          status?.error ||
+          getApiErrorMessage(res, 'Servidor da API indisponível no momento.');
+        setBackendStatus({
+          provider: 'local',
+          configured: false,
+          tablesReady: false,
+          error: msg,
+          checking: false,
+        });
+        if (showFeedback) {
+          pushToast('error', msg);
+        }
+        return;
       }
-      const status = (await res.json()) as Omit<BackendStatus, 'checking'>;
       setBackendStatus({ ...status, checking: false });
 
       if (status.provider === 'supabase' && status.configured && status.tablesReady) {
         const listRes = await fetch('/api/agreements');
-        if (listRes.ok) {
-          const data = (await listRes.json()) as { agreements: Agreement[] };
+        const data = await readJsonSafe<{ agreements?: Agreement[]; error?: string }>(listRes);
+        if (listRes.ok && data) {
           const today = getTodayISO();
           setAgreements(
             (data.agreements || []).map((a) => normalizeAgreementStatuses(a, today)),
@@ -102,12 +139,17 @@ export function useCRMStore() {
           if (showFeedback) {
             pushToast('success', 'Conectado ao Supabase e dados sincronizados.');
           }
+        } else if (showFeedback) {
+          pushToast(
+            'error',
+            data?.error || getApiErrorMessage(listRes, 'Erro ao carregar acordos do Supabase.'),
+          );
         }
       } else if (showFeedback) {
         pushToast(
           'info',
           status.error ||
-            'Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY nos Secrets para ativar o Supabase.',
+            'Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY nas variáveis de ambiente do servidor.',
         );
       }
     } catch {
@@ -148,9 +190,12 @@ export function useCRMStore() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(input),
           });
-          const data = (await res.json()) as { agreement?: Agreement; error?: string };
-          if (!res.ok || !data.agreement) {
-            pushToast('error', data.error || 'Erro ao salvar acordo no Supabase.');
+          const data = await readJsonSafe<{ agreement?: Agreement; error?: string }>(res);
+          if (!res.ok || !data?.agreement) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao salvar acordo no Supabase.'),
+            );
             return null;
           }
           const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
@@ -192,9 +237,12 @@ export function useCRMStore() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(input),
           });
-          const data = (await res.json()) as { agreement?: Agreement; error?: string };
-          if (!res.ok || !data.agreement) {
-            pushToast('error', data.error || 'Erro ao atualizar acordo no Supabase.');
+          const data = await readJsonSafe<{ agreement?: Agreement; error?: string }>(res);
+          if (!res.ok || !data?.agreement) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao atualizar acordo no Supabase.'),
+            );
             return;
           }
           const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
@@ -257,9 +305,12 @@ export function useCRMStore() {
               body: JSON.stringify({ paymentDate, receivedAmount, paymentNotes }),
             },
           );
-          const data = (await res.json()) as { agreement?: Agreement; error?: string };
-          if (!res.ok || !data.agreement) {
-            pushToast('error', data.error || 'Erro ao registrar pagamento no Supabase.');
+          const data = await readJsonSafe<{ agreement?: Agreement; error?: string }>(res);
+          if (!res.ok || !data?.agreement) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao registrar pagamento no Supabase.'),
+            );
             return false;
           }
           const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
@@ -364,9 +415,12 @@ export function useCRMStore() {
               body: JSON.stringify({ cancelledAt, reason }),
             },
           );
-          const data = (await res.json()) as { agreement?: Agreement; error?: string };
-          if (!res.ok || !data.agreement) {
-            pushToast('error', data.error || 'Erro ao cancelar acordo no Supabase.');
+          const data = await readJsonSafe<{ agreement?: Agreement; error?: string }>(res);
+          if (!res.ok || !data?.agreement) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao cancelar acordo no Supabase.'),
+            );
             return;
           }
           const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
@@ -445,9 +499,12 @@ export function useCRMStore() {
               body: JSON.stringify({ returnedAt, reason }),
             },
           );
-          const data = (await res.json()) as { agreement?: Agreement; error?: string };
-          if (!res.ok || !data.agreement) {
-            pushToast('error', data.error || 'Erro ao registrar devolução no Supabase.');
+          const data = await readJsonSafe<{ agreement?: Agreement; error?: string }>(res);
+          if (!res.ok || !data?.agreement) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao registrar devolução no Supabase.'),
+            );
             return;
           }
           const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
@@ -523,9 +580,12 @@ export function useCRMStore() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ agreements: importedAgreements }),
           });
-          const data = (await res.json()) as { agreements?: Agreement[]; error?: string };
-          if (!res.ok) {
-            pushToast('error', data.error || 'Erro ao restaurar backup no Supabase.');
+          const data = await readJsonSafe<{ agreements?: Agreement[]; error?: string }>(res);
+          if (!res.ok || !data) {
+            pushToast(
+              'error',
+              data?.error || getApiErrorMessage(res, 'Erro ao restaurar backup no Supabase.'),
+            );
             return;
           }
           setAgreements(data.agreements || []);
@@ -580,20 +640,23 @@ export function useCRMStore() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agreements: payload }),
       });
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         agreements?: Agreement[];
         syncedCount?: number;
         error?: string;
-      };
+      }>(res);
 
-      if (!res.ok) {
+      if (!res.ok || !data) {
+        const msg =
+          data?.error ||
+          getApiErrorMessage(res, 'Erro ao enviar dados para o Supabase.');
         setBackendStatus((prev) => ({
           ...prev,
           tablesReady: false,
           checking: false,
-          error: data.error || 'Erro ao enviar dados para o Supabase.',
+          error: msg,
         }));
-        pushToast('error', data.error || 'Erro ao enviar dados para o Supabase.');
+        pushToast('error', msg);
         return;
       }
 
@@ -626,7 +689,11 @@ export function useCRMStore() {
       try {
         const res = await fetch('/api/backup/clear', { method: 'POST' });
         if (!res.ok) {
-          pushToast('error', 'Erro ao limpar registros no Supabase.');
+          const data = await readJsonSafe<{ error?: string }>(res);
+          pushToast(
+            'error',
+            data?.error || getApiErrorMessage(res, 'Erro ao limpar registros no Supabase.'),
+          );
           return;
         }
         setAgreements([]);

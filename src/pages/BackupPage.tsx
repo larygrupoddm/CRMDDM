@@ -163,14 +163,15 @@ export function BackupPage({
               <code className="font-mono">agreement_audit_logs</code> com RLS ativado).
             </li>
             <li>
-              No painel de <strong>Secrets</strong> deste ambiente, configure as variáveis de
-              ambiente do servidor: <code className="font-mono font-semibold text-[#0B1F3A]">SUPABASE_URL</code> e{' '}
+              No painel de <strong>Secrets / Environment Variables</strong> do servidor (na Vercel:
+              <em>Settings → Environment Variables</em>), configure:{' '}
+              <code className="font-mono font-semibold text-[#0B1F3A]">SUPABASE_URL</code> e{' '}
               <code className="font-mono font-semibold text-[#0B1F3A]">SUPABASE_SERVICE_ROLE_KEY</code>{' '}
-              (mantidas exclusivamente no backend, nunca expostas ao navegador).
+              (use a chave <strong>service_role / secret</strong>, nunca a chave pública/anon).
             </li>
             <li>
-              Clique em <strong>Verificar conexão</strong> acima para sincronizar automaticamente
-              com o banco de dados em nuvem.
+              Após salvar as variáveis (e publicar/redeployar na Vercel), clique em{' '}
+              <strong>Verificar conexão</strong> ou em <strong>Enviar para o Supabase</strong>.
             </li>
           </ol>
 

@@ -81,4 +81,9 @@ alter table public.agreement_audit_logs enable row level security;
 
 revoke all on public.agreements from anon;
 revoke all on public.installments from anon;
-revoke all on public.agreement_audit_logs from anon;`;
+revoke all on public.agreement_audit_logs from anon;
+
+grant usage on schema public to service_role;
+grant all on table public.agreements to service_role;
+grant all on table public.installments to service_role;
+grant all on table public.agreement_audit_logs to service_role;`;

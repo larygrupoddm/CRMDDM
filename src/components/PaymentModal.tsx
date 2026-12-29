@@ -36,6 +36,7 @@ export function PaymentModal({
   const [receivedRaw, setReceivedRaw] = useState('');
   const [paymentNotes, setPaymentNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open || !installment) return;
@@ -43,6 +44,7 @@ export function PaymentModal({
     setPaymentDate(getTodayISO());
     setReceivedRaw(installment.expectedAmount.toFixed(2).replace('.', ','));
     setPaymentNotes('');
+    setSubmitting(false);
   }, [open, installment]);
 
   if (!agreement || !installment) return null;
@@ -51,8 +53,6 @@ export function PaymentModal({
   const originMonthKey = getMonthKey(agreement.negotiationDate);
   const paymentMonthKey = paymentDate ? getMonthKey(paymentDate) : originMonthKey;
   const isCrossMonth = paymentMonthKey !== originMonthKey;
-
-  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
