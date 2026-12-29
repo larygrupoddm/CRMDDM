@@ -1,0 +1,6 @@
+{
+  "name": "MEU CRM DE ACORDOS",
+  "description": "CRM financeiro para gerenciamento de acordos educacionais, controle individual de parcelas, recebimentos efetivos e projeção do colchão de acordos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

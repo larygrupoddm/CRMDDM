@@ -1,0 +1,804 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type {
+  Agreement,
+  AgreementEditInput,
+  AgreementFormInput,
+  AuditEntry,
+  Installment,
+} from './src/types/crm.ts';
+import {
+  createAgreementFromForm,
+  normalizeAgreementStatuses,
+} from './src/utils/financial.ts';
+import {
+  formatBRL,
+  formatDateBR,
+  generateId,
+  getNowISO,
+  getTodayISO,
+  isValidCpfFormat,
+  onlyDigits,
+  roundBRL,
+} from './src/utils/formatters.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number.parseInt(process.env.PORT || '3000', 10);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+function getSupabaseCredentials(): { url: string; key: string } | null {
+  const url = (process.env.SUPABASE_URL || '').trim();
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (
+    !url ||
+    !key ||
+    url === 'MY_SUPABASE_URL' ||
+    key === 'MY_SUPABASE_SERVICE_ROLE_KEY'
+  ) {
+    return null;
+  }
+  return { url, key };
+}
+
+let cachedClient: SupabaseClient | null = null;
+let cachedCredKey = '';
+
+function getSupabase(): SupabaseClient | null {
+  const creds = getSupabaseCredentials();
+  if (!creds) return null;
+  const credKey = `${creds.url}:${creds.key.slice(0, 12)}`;
+  if (cachedClient && cachedCredKey === credKey) {
+    return cachedClient;
+  }
+  cachedClient = createClient(creds.url, creds.key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  cachedCredKey = credKey;
+  return cachedClient;
+}
+
+interface AgreementRow {
+  id: string;
+  code: string;
+  negotiation_date: string;
+  client_name: string;
+  client_cpf: string;
+  client_phone: string;
+  client_email: string;
+  total_amount: number | string;
+  origin: 'VOZ' | 'CHAT';
+  mode: 'A_VISTA' | 'PARCELADO' | 'ENTRADA_PARCELAS';
+  installment_count: number;
+  remaining_installment_count: number;
+  down_payment_amount: number | string;
+  down_payment_due_date: string;
+  recurring_due_day: number;
+  notes: string;
+  status: Agreement['status'];
+  cancelled: boolean;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface InstallmentRow {
+  id: string;
+  agreement_id: string;
+  number: number;
+  label: string;
+  is_down_payment: boolean;
+  expected_amount: number | string;
+  due_date: string;
+  status: Installment['status'];
+  payment_date: string | null;
+  received_amount: number | string | null;
+  payment_notes: string | null;
+  paid_at: string | null;
+}
+
+interface AuditLogRow {
+  id: string;
+  agreement_id: string;
+  action: AuditEntry['action'];
+  description: string;
+  created_at: string;
+}
+
+function mapAgreementToRow(ag: Agreement): AgreementRow {
+  return {
+    id: ag.id,
+    code: ag.code,
+    negotiation_date: ag.negotiationDate,
+    client_name: ag.clientName,
+    client_cpf: ag.clientCpf,
+    client_phone: ag.clientPhone,
+    client_email: ag.clientEmail || '',
+    total_amount: roundBRL(ag.totalAmount),
+    origin: ag.origin,
+    mode: ag.mode,
+    installment_count: ag.installmentCount,
+    remaining_installment_count: ag.remainingInstallmentCount,
+    down_payment_amount: roundBRL(ag.downPaymentAmount || 0),
+    down_payment_due_date: ag.downPaymentDueDate,
+    recurring_due_day: ag.recurringDueDay,
+    notes: ag.notes || '',
+    status: ag.status,
+    cancelled: Boolean(ag.cancelled),
+    cancelled_at: ag.cancelledAt || null,
+    cancellation_reason: ag.cancellationReason || null,
+    created_at: ag.createdAt,
+    updated_at: ag.updatedAt,
+  };
+}
+
+function mapInstallmentToRow(inst: Installment): InstallmentRow {
+  return {
+    id: inst.id,
+    agreement_id: inst.agreementId,
+    number: inst.number,
+    label: inst.label,
+    is_down_payment: Boolean(inst.isDownPayment),
+    expected_amount: roundBRL(inst.expectedAmount),
+    due_date: inst.dueDate,
+    status: inst.status,
+    payment_date: inst.paymentDate || null,
+    received_amount:
+      inst.receivedAmount !== null && inst.receivedAmount !== undefined
+        ? roundBRL(inst.receivedAmount)
+        : null,
+    payment_notes: inst.paymentNotes || null,
+    paid_at: inst.paidAt || null,
+  };
+}
+
+function mapAuditToRow(agreementId: string, entry: AuditEntry): AuditLogRow {
+  return {
+    id: entry.id,
+    agreement_id: agreementId,
+    action: entry.action,
+    description: entry.description,
+    created_at: entry.timestamp,
+  };
+}
+
+async function fetchAllAgreements(supabase: SupabaseClient): Promise<Agreement[]> {
+  const [agRes, instRes, logRes] = await Promise.all([
+    supabase
+      .from('agreements')
+      .select('*')
+      .order('negotiation_date', { ascending: false })
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('installments')
+      .select('*')
+      .order('number', { ascending: true }),
+    supabase
+      .from('agreement_audit_logs')
+      .select('*')
+      .order('created_at', { ascending: false }),
+  ]);
+
+  if (agRes.error) throw agRes.error;
+  if (instRes.error) throw instRes.error;
+  if (logRes.error) throw logRes.error;
+
+  const instByAgreement = new Map<string, Installment[]>();
+  for (const r of (instRes.data || []) as InstallmentRow[]) {
+    const list = instByAgreement.get(r.agreement_id) || [];
+    list.push({
+      id: r.id,
+      agreementId: r.agreement_id,
+      number: r.number,
+      label: r.label,
+      isDownPayment: Boolean(r.is_down_payment),
+      expectedAmount: Number(r.expected_amount),
+      dueDate: String(r.due_date).slice(0, 10),
+      status: r.status,
+      paymentDate: r.payment_date ? String(r.payment_date).slice(0, 10) : null,
+      receivedAmount:
+        r.received_amount !== null && r.received_amount !== undefined
+          ? Number(r.received_amount)
+          : null,
+      paymentNotes: r.payment_notes || null,
+      paidAt: r.paid_at || null,
+    });
+    instByAgreement.set(r.agreement_id, list);
+  }
+
+  const logsByAgreement = new Map<string, AuditEntry[]>();
+  for (const l of (logRes.data || []) as AuditLogRow[]) {
+    const list = logsByAgreement.get(l.agreement_id) || [];
+    list.push({
+      id: l.id,
+      timestamp: l.created_at,
+      action: l.action,
+      description: l.description,
+    });
+    logsByAgreement.set(l.agreement_id, list);
+  }
+
+  const today = getTodayISO();
+  return ((agRes.data || []) as AgreementRow[]).map((row) =>
+    normalizeAgreementStatuses(
+      {
+        id: row.id,
+        code: row.code,
+        negotiationDate: String(row.negotiation_date).slice(0, 10),
+        clientName: row.client_name,
+        clientCpf: row.client_cpf,
+        clientPhone: row.client_phone,
+        clientEmail: row.client_email || '',
+        totalAmount: Number(row.total_amount),
+        origin: row.origin,
+        mode: row.mode,
+        installmentCount: row.installment_count,
+        remainingInstallmentCount: row.remaining_installment_count,
+        downPaymentAmount: Number(row.down_payment_amount || 0),
+        downPaymentDueDate: String(row.down_payment_due_date).slice(0, 10),
+        recurringDueDay: row.recurring_due_day,
+        notes: row.notes || '',
+        status: row.status,
+        cancelled: Boolean(row.cancelled),
+        cancelledAt: row.cancelled_at ? String(row.cancelled_at).slice(0, 10) : null,
+        cancellationReason: row.cancellation_reason || null,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        installments: instByAgreement.get(row.id) || [],
+        auditLog: logsByAgreement.get(row.id) || [],
+      },
+      today,
+    ),
+  );
+}
+
+async function fetchAgreementById(
+  supabase: SupabaseClient,
+  agreementId: string,
+): Promise<Agreement | null> {
+  const [agRes, instRes, logRes] = await Promise.all([
+    supabase.from('agreements').select('*').eq('id', agreementId).maybeSingle(),
+    supabase
+      .from('installments')
+      .select('*')
+      .eq('agreement_id', agreementId)
+      .order('number', { ascending: true }),
+    supabase
+      .from('agreement_audit_logs')
+      .select('*')
+      .eq('agreement_id', agreementId)
+      .order('created_at', { ascending: false }),
+  ]);
+
+  if (agRes.error) throw agRes.error;
+  if (!agRes.data) return null;
+  if (instRes.error) throw instRes.error;
+  if (logRes.error) throw logRes.error;
+
+  const row = agRes.data as AgreementRow;
+  const installments: Installment[] = ((instRes.data || []) as InstallmentRow[]).map((r) => ({
+    id: r.id,
+    agreementId: r.agreement_id,
+    number: r.number,
+    label: r.label,
+    isDownPayment: Boolean(r.is_down_payment),
+    expectedAmount: Number(r.expected_amount),
+    dueDate: String(r.due_date).slice(0, 10),
+    status: r.status,
+    paymentDate: r.payment_date ? String(r.payment_date).slice(0, 10) : null,
+    receivedAmount:
+      r.received_amount !== null && r.received_amount !== undefined
+        ? Number(r.received_amount)
+        : null,
+    paymentNotes: r.payment_notes || null,
+    paidAt: r.paid_at || null,
+  }));
+
+  const auditLog: AuditEntry[] = ((logRes.data || []) as AuditLogRow[]).map((l) => ({
+    id: l.id,
+    timestamp: l.created_at,
+    action: l.action,
+    description: l.description,
+  }));
+
+  return normalizeAgreementStatuses(
+    {
+      id: row.id,
+      code: row.code,
+      negotiationDate: String(row.negotiation_date).slice(0, 10),
+      clientName: row.client_name,
+      clientCpf: row.client_cpf,
+      clientPhone: row.client_phone,
+      clientEmail: row.client_email || '',
+      totalAmount: Number(row.total_amount),
+      origin: row.origin,
+      mode: row.mode,
+      installmentCount: row.installment_count,
+      remainingInstallmentCount: row.remaining_installment_count,
+      downPaymentAmount: Number(row.down_payment_amount || 0),
+      downPaymentDueDate: String(row.down_payment_due_date).slice(0, 10),
+      recurringDueDay: row.recurring_due_day,
+      notes: row.notes || '',
+      status: row.status,
+      cancelled: Boolean(row.cancelled),
+      cancelledAt: row.cancelled_at ? String(row.cancelled_at).slice(0, 10) : null,
+      cancellationReason: row.cancellation_reason || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      installments,
+      auditLog,
+    },
+    getTodayISO(),
+  );
+}
+
+async function replaceAllAgreementsInSupabase(
+  supabase: SupabaseClient,
+  agreements: Agreement[],
+) {
+  // Remove registros anteriores (cascade remove parcelas e logs)
+  const { error: delErr } = await supabase
+    .from('agreements')
+    .delete()
+    .neq('id', '__never_matches__');
+  if (delErr) throw delErr;
+
+  if (agreements.length === 0) return;
+
+  const today = getTodayISO();
+  const normalized = agreements.map((a) => normalizeAgreementStatuses(a, today));
+
+  const agRows = normalized.map(mapAgreementToRow);
+  const { error: insAgErr } = await supabase.from('agreements').insert(agRows);
+  if (insAgErr) throw insAgErr;
+
+  const instRows = normalized.flatMap((a) =>
+    a.installments.map((inst) => mapInstallmentToRow({ ...inst, agreementId: a.id })),
+  );
+  if (instRows.length > 0) {
+    const { error: insInstErr } = await supabase.from('installments').insert(instRows);
+    if (insInstErr) throw insInstErr;
+  }
+
+  const logRows = normalized.flatMap((a) =>
+    (a.auditLog || []).map((entry) => mapAuditToRow(a.id, entry)),
+  );
+  if (logRows.length > 0) {
+    const { error: insLogErr } = await supabase
+      .from('agreement_audit_logs')
+      .insert(logRows);
+    if (insLogErr) throw insLogErr;
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get('/api/status', async (_req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.json({
+        provider: 'local',
+        configured: false,
+        tablesReady: false,
+      });
+      return;
+    }
+    try {
+      const { error } = await supabase.from('agreements').select('id').limit(1);
+      if (error) {
+        const missingTable =
+          error.code === '42P01' ||
+          error.message.toLowerCase().includes('relation') ||
+          error.message.toLowerCase().includes('schema cache');
+        res.json({
+          provider: 'supabase',
+          configured: true,
+          tablesReady: false,
+          error: missingTable
+            ? 'As tabelas ainda não foram criadas no Supabase. Execute o script SQL (supabase/schema.sql) no SQL Editor.'
+            : 'Não foi possível consultar o Supabase. Verifique SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.',
+        });
+        return;
+      }
+      res.json({
+        provider: 'supabase',
+        configured: true,
+        tablesReady: true,
+      });
+    } catch {
+      res.json({
+        provider: 'supabase',
+        configured: true,
+        tablesReady: false,
+        error: 'Erro de conexão com o projeto Supabase.',
+      });
+    }
+  });
+
+  app.get('/api/agreements', async (_req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const agreements = await fetchAllAgreements(supabase);
+      res.json({ agreements });
+    } catch (err) {
+      console.error('GET /api/agreements error:', err);
+      res.status(500).json({ error: 'Erro ao carregar acordos do Supabase.' });
+    }
+  });
+
+  app.post('/api/agreements', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const input = req.body as Partial<AgreementFormInput>;
+      if (!input.clientName || input.clientName.trim().length < 3) {
+        res.status(400).json({ error: 'Informe o nome completo do cliente.' });
+        return;
+      }
+      if (!input.clientCpf || !isValidCpfFormat(input.clientCpf)) {
+        res.status(400).json({ error: 'CPF inválido.' });
+        return;
+      }
+      if (!input.totalAmount || Number(input.totalAmount) <= 0) {
+        res.status(400).json({ error: 'O valor total deve ser maior que zero.' });
+        return;
+      }
+
+      const existingCodesRes = await supabase.from('agreements').select('code');
+      if (existingCodesRes.error) throw existingCodesRes.error;
+      const stubExisting = ((existingCodesRes.data || []) as { code: string }[]).map((r) => ({
+        code: r.code,
+      })) as Agreement[];
+
+      const cleanInput: AgreementFormInput = {
+        negotiationDate: input.negotiationDate || getTodayISO(),
+        clientName: input.clientName.trim(),
+        clientCpf: onlyDigits(input.clientCpf),
+        clientPhone: onlyDigits(input.clientPhone || ''),
+        clientEmail: (input.clientEmail || '').trim().toLowerCase(),
+        totalAmount: roundBRL(Number(input.totalAmount)),
+        origin: input.origin === 'CHAT' ? 'CHAT' : 'VOZ',
+        mode:
+          input.mode === 'A_VISTA' || input.mode === 'ENTRADA_PARCELAS'
+            ? input.mode
+            : 'PARCELADO',
+        installmentCount: Math.max(1, Math.min(60, Math.floor(Number(input.installmentCount || 1)))),
+        downPaymentAmount: roundBRL(Number(input.downPaymentAmount || 0)),
+        downPaymentDueDate: input.downPaymentDueDate || input.negotiationDate || getTodayISO(),
+        recurringDueDay: Math.max(1, Math.min(31, Math.floor(Number(input.recurringDueDay || 10)))),
+        notes: (input.notes || '').trim(),
+      };
+
+      const created = createAgreementFromForm(cleanInput, stubExisting, getTodayISO());
+
+      const { error: agErr } = await supabase
+        .from('agreements')
+        .insert(mapAgreementToRow(created));
+      if (agErr) throw agErr;
+
+      const { error: instErr } = await supabase
+        .from('installments')
+        .insert(created.installments.map(mapInstallmentToRow));
+      if (instErr) throw instErr;
+
+      const { error: logErr } = await supabase
+        .from('agreement_audit_logs')
+        .insert(created.auditLog.map((entry) => mapAuditToRow(created.id, entry)));
+      if (logErr) throw logErr;
+
+      res.status(201).json({ agreement: created });
+    } catch (err) {
+      console.error('POST /api/agreements error:', err);
+      res.status(500).json({ error: 'Erro ao cadastrar acordo no Supabase.' });
+    }
+  });
+
+  app.patch('/api/agreements/:id', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const agreementId = req.params.id;
+      const body = req.body as Partial<AgreementEditInput>;
+      const existing = await fetchAgreementById(supabase, agreementId);
+      if (!existing) {
+        res.status(404).json({ error: 'Acordo não encontrado.' });
+        return;
+      }
+
+      const now = getNowISO();
+      const nextOrigin = body.origin === 'CHAT' ? 'CHAT' : 'VOZ';
+      const { error: updErr } = await supabase
+        .from('agreements')
+        .update({
+          client_name: (body.clientName || existing.clientName).trim(),
+          client_cpf: onlyDigits(body.clientCpf || existing.clientCpf),
+          client_phone: onlyDigits(body.clientPhone || existing.clientPhone),
+          client_email: (body.clientEmail ?? existing.clientEmail).trim().toLowerCase(),
+          origin: nextOrigin,
+          notes: (body.notes ?? existing.notes).trim(),
+          updated_at: now,
+        })
+        .eq('id', agreementId);
+      if (updErr) throw updErr;
+
+      const logEntry: AuditEntry = {
+        id: generateId('log'),
+        timestamp: now,
+        action: 'EDICAO',
+        description: `Cadastro atualizado (origem ${nextOrigin}).`,
+      };
+      await supabase
+        .from('agreement_audit_logs')
+        .insert(mapAuditToRow(agreementId, logEntry));
+
+      const updated = await fetchAgreementById(supabase, agreementId);
+      res.json({ agreement: updated });
+    } catch (err) {
+      console.error('PATCH /api/agreements/:id error:', err);
+      res.status(500).json({ error: 'Erro ao atualizar acordo no Supabase.' });
+    }
+  });
+
+  app.post('/api/agreements/:id/installments/:installmentId/pay', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const { id: agreementId, installmentId } = req.params;
+      const { paymentDate, receivedAmount, paymentNotes } = req.body as {
+        paymentDate?: string;
+        receivedAmount?: number;
+        paymentNotes?: string;
+      };
+
+      const existing = await fetchAgreementById(supabase, agreementId);
+      if (!existing) {
+        res.status(404).json({ error: 'Acordo não encontrado.' });
+        return;
+      }
+      if (existing.cancelled) {
+        res.status(409).json({
+          error: 'Não é possível registrar pagamento em um acordo cancelado.',
+        });
+        return;
+      }
+
+      const inst = existing.installments.find((i) => i.id === installmentId);
+      if (!inst) {
+        res.status(404).json({ error: 'Parcela não encontrada.' });
+        return;
+      }
+      if (inst.status === 'PAGA') {
+        res.status(409).json({ error: 'Esta parcela já foi paga anteriormente.' });
+        return;
+      }
+      if (inst.status === 'CANCELADA') {
+        res.status(409).json({ error: 'Não é possível pagar uma parcela cancelada.' });
+        return;
+      }
+
+      const cleanDate = (paymentDate || getTodayISO()).slice(0, 10);
+      const cleanAmount = roundBRL(Number(receivedAmount));
+      if (cleanAmount <= 0) {
+        res.status(400).json({ error: 'Valor recebido deve ser maior que zero.' });
+        return;
+      }
+
+      const now = getNowISO();
+      const { error: instErr } = await supabase
+        .from('installments')
+        .update({
+          status: 'PAGA',
+          payment_date: cleanDate,
+          received_amount: cleanAmount,
+          payment_notes: (paymentNotes || '').trim() || null,
+          paid_at: now,
+        })
+        .eq('id', installmentId)
+        .eq('agreement_id', agreementId)
+        .neq('status', 'PAGA')
+        .neq('status', 'CANCELADA');
+      if (instErr) throw instErr;
+
+      const simulated: Agreement = normalizeAgreementStatuses(
+        {
+          ...existing,
+          installments: existing.installments.map((i) =>
+            i.id === installmentId
+              ? {
+                  ...i,
+                  status: 'PAGA',
+                  paymentDate: cleanDate,
+                  receivedAmount: cleanAmount,
+                  paidAt: now,
+                }
+              : i,
+          ),
+        },
+        getTodayISO(),
+      );
+
+      await supabase
+        .from('agreements')
+        .update({ status: simulated.status, updated_at: now })
+        .eq('id', agreementId);
+
+      const logEntry: AuditEntry = {
+        id: generateId('log'),
+        timestamp: now,
+        action: 'PAGAMENTO',
+        description: `${inst.label} marcada como paga em ${formatDateBR(cleanDate)} no valor de ${formatBRL(cleanAmount)}.`,
+      };
+      await supabase
+        .from('agreement_audit_logs')
+        .insert(mapAuditToRow(agreementId, logEntry));
+
+      const updated = await fetchAgreementById(supabase, agreementId);
+      res.json({ agreement: updated });
+    } catch (err) {
+      console.error('POST pay installment error:', err);
+      res.status(500).json({ error: 'Erro ao registrar pagamento no Supabase.' });
+    }
+  });
+
+  app.post('/api/agreements/:id/cancel', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const agreementId = req.params.id;
+      const { cancelledAt, reason } = req.body as {
+        cancelledAt?: string;
+        reason?: string;
+      };
+      if (!reason || reason.trim().length < 5) {
+        res.status(400).json({ error: 'Informe o motivo do cancelamento.' });
+        return;
+      }
+
+      const existing = await fetchAgreementById(supabase, agreementId);
+      if (!existing) {
+        res.status(404).json({ error: 'Acordo não encontrado.' });
+        return;
+      }
+      if (existing.cancelled) {
+        res.status(409).json({ error: 'Este acordo já está cancelado.' });
+        return;
+      }
+
+      const cleanDate = (cancelledAt || getTodayISO()).slice(0, 10);
+      const now = getNowISO();
+      const preservedPaid = existing.installments.filter((i) => i.status === 'PAGA').length;
+      const cancelledCount = existing.installments.length - preservedPaid;
+
+      // Cancela apenas parcelas não pagas, preservando integralmente o histórico pago
+      const { error: instErr } = await supabase
+        .from('installments')
+        .update({ status: 'CANCELADA' })
+        .eq('agreement_id', agreementId)
+        .neq('status', 'PAGA');
+      if (instErr) throw instErr;
+
+      const { error: agErr } = await supabase
+        .from('agreements')
+        .update({
+          cancelled: true,
+          cancelled_at: cleanDate,
+          cancellation_reason: reason.trim(),
+          status: 'CANCELADO',
+          updated_at: now,
+        })
+        .eq('id', agreementId);
+      if (agErr) throw agErr;
+
+      const logEntry: AuditEntry = {
+        id: generateId('log'),
+        timestamp: now,
+        action: 'CANCELAMENTO',
+        description: `Acordo cancelado em ${formatDateBR(cleanDate)}. Motivo: ${reason.trim()}. (${cancelledCount} parcela(s) removida(s) da previsão; ${preservedPaid} paga(s) preservada(s)).`,
+      };
+      await supabase
+        .from('agreement_audit_logs')
+        .insert(mapAuditToRow(agreementId, logEntry));
+
+      const updated = await fetchAgreementById(supabase, agreementId);
+      res.json({ agreement: updated });
+    } catch (err) {
+      console.error('POST cancel agreement error:', err);
+      res.status(500).json({ error: 'Erro ao cancelar acordo no Supabase.' });
+    }
+  });
+
+  app.post('/api/backup/restore', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const { agreements } = req.body as { agreements?: Agreement[] };
+      if (!Array.isArray(agreements)) {
+        res.status(400).json({ error: 'Lista de acordos inválida.' });
+        return;
+      }
+      await replaceAllAgreementsInSupabase(supabase, agreements);
+      const fresh = await fetchAllAgreements(supabase);
+      res.json({ agreements: fresh });
+    } catch (err) {
+      console.error('POST /api/backup/restore error:', err);
+      res.status(500).json({ error: 'Erro ao restaurar backup no Supabase.' });
+    }
+  });
+
+  app.post('/api/backup/clear', async (_req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      await replaceAllAgreementsInSupabase(supabase, []);
+      res.json({ agreements: [] });
+    } catch (err) {
+      console.error('POST /api/backup/clear error:', err);
+      res.status(500).json({ error: 'Erro ao limpar registros no Supabase.' });
+    }
+  });
+
+  // Frontend middleware (Vite dev / static dist prod)
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`MEU CRM DE ACORDOS running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
