@@ -9,8 +9,10 @@ import {
   PaymentReportRow,
 } from '../types/crm';
 import {
+  addDaysISO,
   addMonthsWithDay,
   diffDaysISO,
+  formatDateBR,
   formatMonthLabel,
   generateId,
   getMonthKey,
@@ -21,12 +23,16 @@ import {
   shiftMonthKey,
 } from './formatters';
 
+/** Prazo máximo em dias após o vencimento sem pagamento antes do cancelamento automático. */
+export const AUTO_CANCEL_DAYS_AFTER_DUE = 10;
+
 export const STATUS_LABELS: Record<AgreementStatus, string> = {
   PAGO: 'Pago',
   PARCIALMENTE_PAGO: 'Parcialmente pago',
   NAO_PAGO: 'Não pago',
   EM_ATRASO: 'Em atraso',
   CANCELADO: 'Cancelado',
+  DEVOLVIDO: 'Devolvido',
 };
 
 export const INSTALLMENT_STATUS_LABELS: Record<InstallmentStatus, string> = {
@@ -147,14 +153,29 @@ export function buildInstallmentsSchedule(
   return installments;
 }
 
-/** Avalia o status dinâmico de uma parcela considerando a data atual. */
+/** Verifica se um acordo possui alguma parcela vencida há 10 dias ou mais sem pagamento. */
+export function findAutoCancelTriggerInstallment(
+  agreement: Agreement,
+  todayISO: string = getTodayISO(),
+): Installment | null {
+  if (agreement.cancelled || agreement.returned) return null;
+  const overdueExpired = agreement.installments
+    .filter((inst) => {
+      if (inst.status === 'PAGA' || inst.status === 'CANCELADA') return false;
+      return diffDaysISO(todayISO, inst.dueDate) >= AUTO_CANCEL_DAYS_AFTER_DUE;
+    })
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.number - b.number);
+  return overdueExpired[0] || null;
+}
+
+/** Avalia o status dinâmico de uma parcela considerando a data atual, cancelamento e devolução. */
 export function resolveInstallmentStatus(
   inst: Installment,
-  agreementCancelled: boolean,
+  agreementInactive: boolean,
   todayISO: string = getTodayISO(),
 ): InstallmentStatus {
   if (inst.status === 'PAGA') return 'PAGA';
-  if (inst.status === 'CANCELADA' || agreementCancelled) return 'CANCELADA';
+  if (inst.status === 'CANCELADA' || agreementInactive) return 'CANCELADA';
   return inst.dueDate < todayISO ? 'VENCIDA' : 'PENDENTE';
 }
 
@@ -163,6 +184,9 @@ export function calculateAgreementMetrics(
   agreement: Agreement,
   todayISO: string = getTodayISO(),
 ): CalculatedAgreementMetrics {
+  const autoTrigger = findAutoCancelTriggerInstallment(agreement, todayISO);
+  const isInactive = Boolean(agreement.cancelled || agreement.returned || autoTrigger);
+
   let expectedTotal = 0;
   let receivedTotal = 0;
   let pendingBalance = 0;
@@ -175,10 +199,12 @@ export function calculateAgreementMetrics(
 
   let nextInstallment: Installment | null = null;
 
-  const sorted = [...agreement.installments].sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.number - b.number);
+  const sorted = [...agreement.installments].sort(
+    (a, b) => a.dueDate.localeCompare(b.dueDate) || a.number - b.number,
+  );
 
   for (const inst of sorted) {
-    const effectiveStatus = resolveInstallmentStatus(inst, agreement.cancelled, todayISO);
+    const effectiveStatus = resolveInstallmentStatus(inst, isInactive, todayISO);
     expectedTotal += inst.expectedAmount;
 
     if (effectiveStatus === 'PAGA') {
@@ -201,7 +227,9 @@ export function calculateAgreementMetrics(
   }
 
   let computedStatus: AgreementStatus;
-  if (agreement.cancelled) {
+  if (agreement.returned) {
+    computedStatus = 'DEVOLVIDO';
+  } else if (agreement.cancelled || autoTrigger) {
     computedStatus = 'CANCELADO';
   } else if (paidCount === sorted.length && sorted.length > 0) {
     computedStatus = 'PAGO';
@@ -229,17 +257,58 @@ export function calculateAgreementMetrics(
   };
 }
 
-/** Sincroniza os campos status das parcelas e do acordo após qualquer mutação. */
+/**
+ * Sincroniza status das parcelas e aplica a regra de cancelamento automático
+ * quando houver parcela vencida há 10 dias ou mais sem pagamento informado.
+ */
 export function normalizeAgreementStatuses(
   agreement: Agreement,
   todayISO: string = getTodayISO(),
 ): Agreement {
+  const autoTrigger = findAutoCancelTriggerInstallment(agreement, todayISO);
+  let nextCancelled = Boolean(agreement.cancelled);
+  let nextCancelledAt = agreement.cancelledAt;
+  let nextCancellationReason = agreement.cancellationReason;
+  let nextAutoCancelled = Boolean(agreement.autoCancelled);
+  let nextAuditLog = agreement.auditLog || [];
+
+  if (autoTrigger) {
+    const autoCancelDate = addDaysISO(autoTrigger.dueDate, AUTO_CANCEL_DAYS_AFTER_DUE);
+    const reason = `Cancelamento automático: ${autoTrigger.label} vencida em ${formatDateBR(autoTrigger.dueDate)} sem pagamento após ${AUTO_CANCEL_DAYS_AFTER_DUE} dias.`;
+    const preservedPaid = agreement.installments.filter((i) => i.status === 'PAGA').length;
+    const removedCount = agreement.installments.length - preservedPaid;
+
+    nextCancelled = true;
+    nextCancelledAt = autoCancelDate;
+    nextCancellationReason = reason;
+    nextAutoCancelled = true;
+    nextAuditLog = [
+      {
+        id: generateId('log'),
+        timestamp: getNowISO(),
+        action: 'CANCELAMENTO',
+        description: `${reason} (${removedCount} parcela(s) retirada(s) da previsão; ${preservedPaid} paga(s) preservada(s)).`,
+      },
+      ...nextAuditLog,
+    ];
+  }
+
+  const isInactive = Boolean(nextCancelled || agreement.returned);
   const installments = agreement.installments.map((inst) => ({
     ...inst,
-    status: resolveInstallmentStatus(inst, agreement.cancelled, todayISO),
+    status: resolveInstallmentStatus(inst, isInactive, todayISO),
   }));
+
   const updated: Agreement = {
     ...agreement,
+    cancelled: nextCancelled,
+    cancelledAt: nextCancelledAt,
+    cancellationReason: nextCancellationReason,
+    autoCancelled: nextAutoCancelled,
+    returned: Boolean(agreement.returned),
+    returnedAt: agreement.returnedAt || null,
+    returnReason: agreement.returnReason || null,
+    auditLog: nextAuditLog,
     installments,
   };
   const metrics = calculateAgreementMetrics(updated, todayISO);
@@ -302,6 +371,10 @@ export function createAgreementFromForm(
     cancelled: false,
     cancelledAt: null,
     cancellationReason: null,
+    autoCancelled: false,
+    returned: false,
+    returnedAt: null,
+    returnReason: null,
     createdAt: now,
     updatedAt: now,
     auditLog: [
@@ -334,6 +407,7 @@ export function detectDuplicateAgreements(
     sameCpf.find(
       (a) =>
         !a.cancelled &&
+        !a.returned &&
         a.negotiationDate === negotiationDate &&
         Math.abs(roundBRL(a.totalAmount) - roundBRL(totalAmount)) < 0.01,
     ) || null;
@@ -373,36 +447,39 @@ export function getPaymentsForMonth(
     }
   }
   return rows.sort(
-    (a, b) => b.paymentDate.localeCompare(a.paymentDate) || a.agreementCode.localeCompare(b.agreementCode),
+    (a, b) =>
+      b.paymentDate.localeCompare(a.paymentDate) ||
+      a.agreementCode.localeCompare(b.agreementCode),
   );
 }
 
-/** Lista todas as parcelas não pagas e não canceladas (previstas / vencidas). */
+/** Lista todas as parcelas não pagas e não canceladas/devolvidas (previstas / vencidas). */
 export function getOpenInstallments(
   agreements: Agreement[],
   todayISO: string = getTodayISO(),
 ): ForecastInstallmentRow[] {
   const rows: ForecastInstallmentRow[] = [];
   for (const ag of agreements) {
-    if (ag.cancelled) continue;
-    const originMonthKey = getMonthKey(ag.negotiationDate);
-    for (const inst of ag.installments) {
-      const status = resolveInstallmentStatus(inst, ag.cancelled, todayISO);
+    const normalized = normalizeAgreementStatuses(ag, todayISO);
+    if (normalized.cancelled || normalized.returned) continue;
+    const originMonthKey = getMonthKey(normalized.negotiationDate);
+    for (const inst of normalized.installments) {
+      const status = resolveInstallmentStatus(inst, false, todayISO);
       if (status === 'PENDENTE' || status === 'VENCIDA') {
         rows.push({
           installmentId: inst.id,
-          agreementId: ag.id,
-          agreementCode: ag.code,
-          clientName: ag.clientName,
-          clientCpf: ag.clientCpf,
-          clientPhone: ag.clientPhone,
-          clientEmail: ag.clientEmail,
-          origin: ag.origin,
-          negotiationDate: ag.negotiationDate,
+          agreementId: normalized.id,
+          agreementCode: normalized.code,
+          clientName: normalized.clientName,
+          clientCpf: normalized.clientCpf,
+          clientPhone: normalized.clientPhone,
+          clientEmail: normalized.clientEmail,
+          origin: normalized.origin,
+          negotiationDate: normalized.negotiationDate,
           originMonthKey,
           installmentNumber: inst.number,
           installmentLabel: inst.label,
-          installmentCount: ag.installmentCount,
+          installmentCount: normalized.installmentCount,
           expectedAmount: inst.expectedAmount,
           dueDate: inst.dueDate,
           status,
@@ -411,37 +488,36 @@ export function getOpenInstallments(
       }
     }
   }
-  return rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.agreementCode.localeCompare(b.agreementCode));
+  return rows.sort(
+    (a, b) =>
+      a.dueDate.localeCompare(b.dueDate) || a.agreementCode.localeCompare(b.agreementCode),
+  );
 }
 
 export interface DashboardSummary {
   monthKey: string;
-  // Produção (acordos negociados no mês selecionado)
   productionCount: number;
   productionValue: number;
   averageTicket: number;
   cashAgreementCount: number;
   installmentAgreementCount: number;
-  // Recebimentos (pela data EFETIVA do pagamento no mês selecionado)
   receivedTotalMonth: number;
   paidInstallmentsCountMonth: number;
   receivedFromPreviousMonths: number;
   receivedFromCurrentMonthAgreements: number;
-  // Inadimplência e Cancelamentos
   overdueAgreementsCount: number;
-  cancelledAgreementsCount: number; // no mês selecionado
-  cancelledAgreementsTotalCount: number; // geral
-  pendingReceivableTotal: number; // geral (pendente + vencido não cancelado)
-  overdueReceivableTotal: number; // geral vencido
-  lostValueCancelledMonth: number; // acordos cancelados no mês
-  lostValueCancelledTotal: number; // geral
-  // Colchão (separado dos recebimentos!)
-  colchaoTotalForecast: number; // todas parcelas abertas (futuras + mês atual)
-  colchaoCurrentMonthForecast: number; // previstas com vencimento no mês selecionado (não pagas)
+  cancelledAgreementsCount: number;
+  cancelledAgreementsTotalCount: number;
+  returnedAgreementsTotalCount: number;
+  pendingReceivableTotal: number;
+  overdueReceivableTotal: number;
+  lostValueCancelledMonth: number;
+  lostValueCancelledTotal: number;
+  colchaoTotalForecast: number;
+  colchaoCurrentMonthForecast: number;
   colchaoNextMonthForecast: number;
   colchaoNext3MonthsForecast: number;
   colchaoPendingInstallmentsCount: number;
-  // Status distribution (dos acordos negociados no mês selecionado OU geral)
   statusDistribution: { key: AgreementStatus; name: string; count: number; value: number }[];
   originComparison: {
     origin: 'VOZ' | 'CHAT';
@@ -500,10 +576,10 @@ export function calculateDashboardSummary(
       .reduce((sum, p) => sum + p.receivedAmount, 0),
   );
 
-  // Carteira geral (inadimplência / cancelamentos / colchão)
   let overdueAgreementsCount = 0;
   let cancelledAgreementsTotalCount = 0;
   let cancelledAgreementsCount = 0;
+  let returnedAgreementsTotalCount = 0;
   let pendingReceivableTotal = 0;
   let overdueReceivableTotal = 0;
   let lostValueCancelledTotal = 0;
@@ -515,6 +591,7 @@ export function calculateDashboardSummary(
     NAO_PAGO: { count: 0, value: 0 },
     EM_ATRASO: { count: 0, value: 0 },
     CANCELADO: { count: 0, value: 0 },
+    DEVOLVIDO: { count: 0, value: 0 },
   };
 
   const originMap: Record<'VOZ' | 'CHAT', { count: number; value: number; received: number }> = {
@@ -523,17 +600,21 @@ export function calculateDashboardSummary(
   };
 
   for (const ag of agreements) {
-    const m = calculateAgreementMetrics(ag, todayISO);
+    const normalized = normalizeAgreementStatuses(ag, todayISO);
+    const m = calculateAgreementMetrics(normalized, todayISO);
     statusMap[m.computedStatus].count += 1;
     statusMap[m.computedStatus].value = roundBRL(
-      statusMap[m.computedStatus].value + ag.totalAmount,
+      statusMap[m.computedStatus].value + normalized.totalAmount,
     );
 
     if (m.computedStatus === 'EM_ATRASO') overdueAgreementsCount += 1;
-    if (m.computedStatus === 'CANCELADO') {
+    if (m.computedStatus === 'DEVOLVIDO') {
+      returnedAgreementsTotalCount += 1;
+      lostValueCancelledTotal += m.cancelledLoss;
+    } else if (m.computedStatus === 'CANCELADO') {
       cancelledAgreementsTotalCount += 1;
       lostValueCancelledTotal += m.cancelledLoss;
-      if (ag.cancelledAt && getMonthKey(ag.cancelledAt) === selectedMonthKey) {
+      if (normalized.cancelledAt && getMonthKey(normalized.cancelledAt) === selectedMonthKey) {
         cancelledAgreementsCount += 1;
         lostValueCancelledMonth += m.cancelledLoss;
       }
@@ -541,12 +622,15 @@ export function calculateDashboardSummary(
     pendingReceivableTotal += m.pendingBalance;
     overdueReceivableTotal += m.overdueBalance;
 
-    originMap[ag.origin].count += 1;
-    originMap[ag.origin].value = roundBRL(originMap[ag.origin].value + ag.totalAmount);
-    originMap[ag.origin].received = roundBRL(originMap[ag.origin].received + m.receivedTotal);
+    originMap[normalized.origin].count += 1;
+    originMap[normalized.origin].value = roundBRL(
+      originMap[normalized.origin].value + normalized.totalAmount,
+    );
+    originMap[normalized.origin].received = roundBRL(
+      originMap[normalized.origin].received + m.receivedTotal,
+    );
   }
 
-  // Colchão (parcelas abertas - nunca somadas ao recebido)
   const openInstallments = getOpenInstallments(agreements, todayISO);
   const currentMonthKey = getMonthKey(todayISO);
   const nextMonthKey = shiftMonthKey(selectedMonthKey, 1);
@@ -563,7 +647,6 @@ export function calculateDashboardSummary(
 
   for (const row of openInstallments) {
     const dueMk = getMonthKey(row.dueDate);
-    // Colchão futuro + mês atual (parcelas pendentes ou vencidas ainda não recebidas)
     colchaoTotalForecast += row.expectedAmount;
     if (dueMk === selectedMonthKey) {
       colchaoCurrentMonthForecast += row.expectedAmount;
@@ -576,7 +659,6 @@ export function calculateDashboardSummary(
     }
   }
 
-  // Série histórica de 6 meses (4 anteriores + selecionado + próximo)
   const monthlySeries = Array.from({ length: 6 }, (_, i) => {
     const mk = shiftMonthKey(selectedMonthKey, i - 4);
     const prodAgs = agreements.filter((a) => getMonthKey(a.negotiationDate) === mk);
@@ -604,7 +686,6 @@ export function calculateDashboardSummary(
     };
   });
 
-  // Evolução do Colchão: próximos 12 meses a partir do mês atual (ou selecionado se posterior)
   const evolutionStart =
     selectedMonthKey >= currentMonthKey ? selectedMonthKey : currentMonthKey;
   let running = 0;
@@ -636,6 +717,7 @@ export function calculateDashboardSummary(
     overdueAgreementsCount,
     cancelledAgreementsCount,
     cancelledAgreementsTotalCount,
+    returnedAgreementsTotalCount,
     pendingReceivableTotal: roundBRL(pendingReceivableTotal),
     overdueReceivableTotal: roundBRL(overdueReceivableTotal),
     lostValueCancelledMonth: roundBRL(lostValueCancelledMonth),
@@ -646,7 +728,14 @@ export function calculateDashboardSummary(
     colchaoNext3MonthsForecast: roundBRL(colchaoNext3MonthsForecast),
     colchaoPendingInstallmentsCount: openInstallments.length,
     statusDistribution: (
-      ['PAGO', 'PARCIALMENTE_PAGO', 'NAO_PAGO', 'EM_ATRASO', 'CANCELADO'] as AgreementStatus[]
+      [
+        'PAGO',
+        'PARCIALMENTE_PAGO',
+        'NAO_PAGO',
+        'EM_ATRASO',
+        'CANCELADO',
+        'DEVOLVIDO',
+      ] as AgreementStatus[]
     ).map((key) => ({
       key,
       name: STATUS_LABELS[key],
@@ -728,7 +817,6 @@ export function calculateColchaoSummary(
     }
   }
 
-  // Total efetivamente recebido de acordos antigos (qualquer pagamento cujo mês efetivo > mês de origem)
   let totalReceivedFromOldAgreements = 0;
   for (const ag of agreements) {
     const origMk = getMonthKey(ag.negotiationDate);
@@ -739,13 +827,13 @@ export function calculateColchaoSummary(
     }
   }
 
-  // Acordos cancelados & valor retirado da previsão
   let cancelledCount = 0;
   let cancelledLostValue = 0;
   for (const ag of agreements) {
-    if (ag.cancelled) {
+    const normalized = normalizeAgreementStatuses(ag, todayISO);
+    if (normalized.cancelled || normalized.returned) {
       cancelledCount += 1;
-      for (const inst of ag.installments) {
+      for (const inst of normalized.installments) {
         if (inst.status === 'CANCELADA') {
           cancelledLostValue += inst.expectedAmount;
         }
@@ -814,6 +902,7 @@ export interface MonthlyClosingReport {
   unpaidCount: number;
   overdueCount: number;
   cancelledCount: number;
+  returnedCount: number;
   receivedTotal: number;
   receivedFromOld: number;
   receivedFromNew: number;
@@ -837,12 +926,14 @@ export function calculateMonthlyReport(
   let unpaidCount = 0;
   let overdueCount = 0;
   let cancelledCount = 0;
+  let returnedCount = 0;
 
   for (const ag of closedAgreements) {
     const m = calculateAgreementMetrics(ag, todayISO);
     if (m.computedStatus === 'PAGO') paidFullCount += 1;
     else if (m.computedStatus === 'PARCIALMENTE_PAGO') partiallyPaidCount += 1;
     else if (m.computedStatus === 'EM_ATRASO') overdueCount += 1;
+    else if (m.computedStatus === 'DEVOLVIDO') returnedCount += 1;
     else if (m.computedStatus === 'CANCELADO') cancelledCount += 1;
     else unpaidCount += 1;
   }
@@ -871,6 +962,7 @@ export function calculateMonthlyReport(
     unpaidCount,
     overdueCount,
     cancelledCount,
+    returnedCount,
     receivedTotal,
     receivedFromOld,
     receivedFromNew,

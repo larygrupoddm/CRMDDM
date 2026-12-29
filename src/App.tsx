@@ -25,6 +25,7 @@ import { BackupPage } from './pages/BackupPage';
 import { AgreementFormModal } from './components/AgreementFormModal';
 import { PaymentModal } from './components/PaymentModal';
 import { CancelAgreementModal } from './components/CancelAgreementModal';
+import { ReturnAgreementModal } from './components/ReturnAgreementModal';
 import { AgreementDetailDrawer } from './components/AgreementDetailDrawer';
 
 export default function App() {
@@ -43,6 +44,7 @@ export default function App() {
     installment: Installment;
   } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Agreement | null>(null);
+  const [returnTarget, setReturnTarget] = useState<Agreement | null>(null);
 
   // Mantém o drawer sempre sincronizado com o estado mais recente após pagar/editar/cancelar
   const detailAgreement = useMemo(
@@ -261,6 +263,7 @@ export default function App() {
                 onEditAgreement={handleOpenEdit}
                 onPayInstallment={handleOpenPayment}
                 onCancelAgreement={(ag) => setCancelTarget(ag)}
+                onReturnAgreement={(ag) => setReturnTarget(ag)}
               />
             )}
 
@@ -323,6 +326,7 @@ export default function App() {
         onPayInstallment={handleOpenPayment}
         onEditAgreement={handleOpenEdit}
         onCancelAgreement={(ag) => setCancelTarget(ag)}
+        onReturnAgreement={(ag) => setReturnTarget(ag)}
       />
 
       <PaymentModal
@@ -338,6 +342,13 @@ export default function App() {
         onClose={() => setCancelTarget(null)}
         agreement={cancelTarget}
         onConfirm={store.cancelAgreement}
+      />
+
+      <ReturnAgreementModal
+        open={Boolean(returnTarget)}
+        onClose={() => setReturnTarget(null)}
+        agreement={returnTarget}
+        onConfirm={store.returnAgreement}
       />
 
       {/* Toasts de Feedback */}

@@ -34,6 +34,7 @@ const STATUS_COLORS: Record<AgreementStatus, string> = {
   NAO_PAGO: '#64748B',
   EM_ATRASO: '#DC2626',
   CANCELADO: '#94A3B8',
+  DEVOLVIDO: '#4338CA',
 };
 
 const ORIGIN_COLORS: Record<'VOZ' | 'CHAT', string> = {
@@ -277,7 +278,7 @@ export function DashboardPage({
                 </div>
               </div>
               <p className="mt-3 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
-                Em atraso vencido: <span className="font-money font-semibold text-red-700">{formatBRL(summary.overdueReceivableTotal)}</span> · Cancelados no mês selecionado: <strong className="font-mono text-slate-700">{summary.cancelledAgreementsCount}</strong> ({formatBRL(summary.lostValueCancelledMonth)})
+                Em atraso vencido: <span className="font-money font-semibold text-red-700">{formatBRL(summary.overdueReceivableTotal)}</span> · Devolvidos: <strong className="font-mono text-indigo-700">{summary.returnedAgreementsTotalCount}</strong> · Cancelados no mês: <strong className="font-mono text-slate-700">{summary.cancelledAgreementsCount}</strong> ({formatBRL(summary.lostValueCancelledMonth)})
               </p>
             </section>
           </div>

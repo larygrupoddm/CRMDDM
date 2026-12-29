@@ -43,7 +43,10 @@ export function buildAgreementExportRows(agreements: Agreement[], unmaskCpf = fa
       'Proximo Vencimento': m.nextDueDate ? formatDateBR(m.nextDueDate) : 'Quitado/Cancelado',
       Status: STATUS_LABELS[m.computedStatus],
       'Data Cancelamento': ag.cancelledAt ? formatDateBR(ag.cancelledAt) : '',
+      'Cancelamento Automatico': ag.autoCancelled ? 'Sim (10 dias após vencimento)' : 'Não',
       'Motivo Cancelamento': ag.cancellationReason || '',
+      'Data Devolucao': ag.returnedAt ? formatDateBR(ag.returnedAt) : '',
+      'Motivo Devolucao': ag.returnReason || '',
       Observacoes: ag.notes || '',
     };
   });

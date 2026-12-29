@@ -132,9 +132,12 @@ export function RelatoriosPage({
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">5. Acordos cancelados</p>
+          <p className="text-xs text-slate-500">5. Cancelados / Devolvidos</p>
           <p className="mt-1 font-mono text-2xl font-bold text-slate-600">
-            {report.cancelledCount}
+            {report.cancelledCount}{' '}
+            <span className="text-base font-semibold text-indigo-700">
+              / {report.returnedCount}
+            </span>
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500">Dos fechados no mês</p>
         </div>

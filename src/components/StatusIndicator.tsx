@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   MinusCircle,
+  Undo2,
 } from 'lucide-react';
 import { AgreementStatus, AttendanceOrigin, InstallmentStatus } from '../types/crm';
 import { INSTALLMENT_STATUS_LABELS, STATUS_LABELS } from '../utils/financial';
@@ -34,6 +35,11 @@ export function AgreementStatusLabel({ status }: { status: AgreementStatus }) {
       color: 'text-slate-500',
       bg: 'bg-slate-100',
       icon: Ban,
+    },
+    DEVOLVIDO: {
+      color: 'text-indigo-700',
+      bg: 'bg-indigo-50',
+      icon: Undo2,
     },
   };
 

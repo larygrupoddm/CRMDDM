@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Agreement, Installment } from '../types/crm';
 import {
+  AUTO_CANCEL_DAYS_AFTER_DUE,
   calculateAgreementMetrics,
   getOpenInstallments,
 } from '../utils/financial';
@@ -253,9 +254,14 @@ export function PendenciasPage({
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {row.daysDiff < 0 ? (
-                          <span className="font-medium text-red-700">
-                            {Math.abs(row.daysDiff)} dia(s) em atraso
-                          </span>
+                          <div>
+                            <span className="font-medium text-red-700">
+                              {Math.abs(row.daysDiff)} dia(s) em atraso
+                            </span>
+                            <div className="text-[10px] text-red-600">
+                              Cancela em {Math.max(0, AUTO_CANCEL_DAYS_AFTER_DUE - Math.abs(row.daysDiff))} dia(s)
+                            </div>
+                          </div>
                         ) : row.daysDiff === 0 ? (
                           <span className="font-semibold text-amber-700">Vence hoje</span>
                         ) : (

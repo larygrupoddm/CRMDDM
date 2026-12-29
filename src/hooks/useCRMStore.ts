@@ -283,8 +283,10 @@ export function useCRMStore() {
       setAgreements((prev) =>
         prev.map((ag) => {
           if (ag.id !== agreementId) return ag;
-          if (ag.cancelled) {
-            errMsg = 'Não é possível registrar pagamento em um acordo cancelado.';
+          if (ag.cancelled || ag.returned) {
+            errMsg = ag.returned
+              ? 'Não é possível registrar pagamento em um contrato devolvido.'
+              : 'Não é possível registrar pagamento em um acordo cancelado.';
             return ag;
           }
           const target = ag.installments.find((i) => i.id === installmentId);
@@ -430,6 +432,87 @@ export function useCRMStore() {
     [isSupabaseActive, pushToast],
   );
 
+  const returnAgreement = useCallback(
+    async (agreementId: string, returnedAt: string, reason: string) => {
+      if (isSupabaseActive) {
+        try {
+          const res = await fetch(
+            `/api/agreements/${encodeURIComponent(agreementId)}/return`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ returnedAt, reason }),
+            },
+          );
+          const data = (await res.json()) as { agreement?: Agreement; error?: string };
+          if (!res.ok || !data.agreement) {
+            pushToast('error', data.error || 'Erro ao registrar devolução no Supabase.');
+            return;
+          }
+          const normalized = normalizeAgreementStatuses(data.agreement, getTodayISO());
+          setAgreements((prev) => prev.map((a) => (a.id === agreementId ? normalized : a)));
+          pushToast(
+            'info',
+            'Contrato registrado como devolvido no Supabase. Histórico de pagamentos preservado.',
+          );
+          return;
+        } catch {
+          pushToast('error', 'Falha de comunicação ao registrar devolução.');
+          return;
+        }
+      }
+
+      const today = getTodayISO();
+      const now = getNowISO();
+      setAgreements((prev) =>
+        prev.map((ag) => {
+          if (ag.id !== agreementId || ag.returned) return ag;
+
+          let preservedPaid = 0;
+          let removedCount = 0;
+
+          const nextInstallments = ag.installments.map((inst) => {
+            if (inst.status === 'PAGA') {
+              preservedPaid += 1;
+              return inst;
+            }
+            removedCount += 1;
+            return {
+              ...inst,
+              status: 'CANCELADA' as const,
+            };
+          });
+
+          const updated: Agreement = {
+            ...ag,
+            returned: true,
+            returnedAt,
+            returnReason: reason.trim(),
+            status: 'DEVOLVIDO',
+            updatedAt: now,
+            installments: nextInstallments,
+            auditLog: [
+              {
+                id: generateId('log'),
+                timestamp: now,
+                action: 'DEVOLUCAO',
+                description: `Contrato registrado como devolvido em ${formatDateBR(returnedAt)}. Motivo: ${reason.trim()}. (${removedCount} parcela(s) em aberto retirada(s) da previsão; ${preservedPaid} paga(s) preservada(s)).`,
+              },
+              ...ag.auditLog,
+            ],
+          };
+
+          return normalizeAgreementStatuses(updated, today);
+        }),
+      );
+      pushToast(
+        'info',
+        'Contrato registrado como devolvido. Histórico de pagamentos preservado.',
+      );
+    },
+    [isSupabaseActive, pushToast],
+  );
+
   const restoreFromBackup = useCallback(
     async (importedAgreements: Agreement[]) => {
       if (isSupabaseActive) {
@@ -525,6 +608,7 @@ export function useCRMStore() {
     editAgreement,
     markInstallmentPaid,
     cancelAgreement,
+    returnAgreement,
     restoreFromBackup,
     clearAllData,
   };

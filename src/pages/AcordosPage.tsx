@@ -13,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Undo2,
 } from 'lucide-react';
 import {
   Agreement,
@@ -42,6 +43,7 @@ interface AcordosPageProps {
   onEditAgreement: (agreement: Agreement) => void;
   onPayInstallment: (agreement: Agreement, installment: Installment) => void;
   onCancelAgreement: (agreement: Agreement) => void;
+  onReturnAgreement: (agreement: Agreement) => void;
 }
 
 type SortField = 'date' | 'value';
@@ -54,6 +56,7 @@ export function AcordosPage({
   onEditAgreement,
   onPayInstallment,
   onCancelAgreement,
+  onReturnAgreement,
 }: AcordosPageProps) {
   const [search, setSearch] = useState('');
   const [originFilter, setOriginFilter] = useState<'ALL' | AttendanceOrigin>('ALL');
@@ -337,6 +340,8 @@ export function AcordosPage({
                     <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
                       {metrics.nextDueDate
                         ? formatDateBR(metrics.nextDueDate)
+                        : agreement.returned
+                        ? 'Devolvido'
                         : agreement.cancelled
                         ? 'Cancelado'
                         : 'Quitado'}
@@ -368,7 +373,7 @@ export function AcordosPage({
                         >
                           <Edit3 className="h-4 w-4" />
                         </button>
-                        {!agreement.cancelled && metrics.nextInstallment && (
+                        {!agreement.cancelled && !agreement.returned && metrics.nextInstallment && (
                           <button
                             type="button"
                             onClick={() =>
@@ -380,7 +385,17 @@ export function AcordosPage({
                             <CalendarCheck className="h-4 w-4" />
                           </button>
                         )}
-                        {!agreement.cancelled && metrics.computedStatus !== 'PAGO' && (
+                        {!agreement.returned && (
+                          <button
+                            type="button"
+                            onClick={() => onReturnAgreement(agreement)}
+                            title="Registrar contrato como devolvido"
+                            className="rounded p-1.5 text-indigo-700 hover:bg-indigo-50"
+                          >
+                            <Undo2 className="h-4 w-4" />
+                          </button>
+                        )}
+                        {!agreement.cancelled && !agreement.returned && metrics.computedStatus !== 'PAGO' && (
                           <button
                             type="button"
                             onClick={() => onCancelAgreement(agreement)}

@@ -88,6 +88,10 @@ interface AgreementRow {
   cancelled: boolean;
   cancelled_at: string | null;
   cancellation_reason: string | null;
+  auto_cancelled?: boolean;
+  returned?: boolean;
+  returned_at?: string | null;
+  return_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -137,6 +141,10 @@ function mapAgreementToRow(ag: Agreement): AgreementRow {
     cancelled: Boolean(ag.cancelled),
     cancelled_at: ag.cancelledAt || null,
     cancellation_reason: ag.cancellationReason || null,
+    auto_cancelled: Boolean(ag.autoCancelled),
+    returned: Boolean(ag.returned),
+    returned_at: ag.returnedAt || null,
+    return_reason: ag.returnReason || null,
     created_at: ag.createdAt,
     updated_at: ag.updatedAt,
   };
@@ -229,37 +237,70 @@ async function fetchAllAgreements(supabase: SupabaseClient): Promise<Agreement[]
   }
 
   const today = getTodayISO();
-  return ((agRes.data || []) as AgreementRow[]).map((row) =>
-    normalizeAgreementStatuses(
-      {
-        id: row.id,
-        code: row.code,
-        negotiationDate: String(row.negotiation_date).slice(0, 10),
-        clientName: row.client_name,
-        clientCpf: row.client_cpf,
-        clientPhone: row.client_phone,
-        clientEmail: row.client_email || '',
-        totalAmount: Number(row.total_amount),
-        origin: row.origin,
-        mode: row.mode,
-        installmentCount: row.installment_count,
-        remainingInstallmentCount: row.remaining_installment_count,
-        downPaymentAmount: Number(row.down_payment_amount || 0),
-        downPaymentDueDate: String(row.down_payment_due_date).slice(0, 10),
-        recurringDueDay: row.recurring_due_day,
-        notes: row.notes || '',
-        status: row.status,
-        cancelled: Boolean(row.cancelled),
-        cancelledAt: row.cancelled_at ? String(row.cancelled_at).slice(0, 10) : null,
-        cancellationReason: row.cancellation_reason || null,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        installments: instByAgreement.get(row.id) || [],
-        auditLog: logsByAgreement.get(row.id) || [],
-      },
-      today,
-    ),
-  );
+  const mapped: Agreement[] = [];
+
+  for (const row of (agRes.data || []) as AgreementRow[]) {
+    const raw: Agreement = {
+      id: row.id,
+      code: row.code,
+      negotiationDate: String(row.negotiation_date).slice(0, 10),
+      clientName: row.client_name,
+      clientCpf: row.client_cpf,
+      clientPhone: row.client_phone,
+      clientEmail: row.client_email || '',
+      totalAmount: Number(row.total_amount),
+      origin: row.origin,
+      mode: row.mode,
+      installmentCount: row.installment_count,
+      remainingInstallmentCount: row.remaining_installment_count,
+      downPaymentAmount: Number(row.down_payment_amount || 0),
+      downPaymentDueDate: String(row.down_payment_due_date).slice(0, 10),
+      recurringDueDay: row.recurring_due_day,
+      notes: row.notes || '',
+      status: row.status,
+      cancelled: Boolean(row.cancelled),
+      cancelledAt: row.cancelled_at ? String(row.cancelled_at).slice(0, 10) : null,
+      cancellationReason: row.cancellation_reason || null,
+      autoCancelled: Boolean(row.auto_cancelled),
+      returned: Boolean(row.returned),
+      returnedAt: row.returned_at ? String(row.returned_at).slice(0, 10) : null,
+      returnReason: row.return_reason || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      installments: instByAgreement.get(row.id) || [],
+      auditLog: logsByAgreement.get(row.id) || [],
+    };
+    const normalized = normalizeAgreementStatuses(raw, today);
+
+    // Persiste no Supabase caso o acordo tenha sido cancelado automaticamente (10 dias após vencimento)
+    if (!raw.cancelled && normalized.cancelled && normalized.autoCancelled) {
+      const now = getNowISO();
+      await supabase
+        .from('installments')
+        .update({ status: 'CANCELADA' })
+        .eq('agreement_id', raw.id)
+        .neq('status', 'PAGA');
+      await supabase
+        .from('agreements')
+        .update({
+          cancelled: true,
+          cancelled_at: normalized.cancelledAt,
+          cancellation_reason: normalized.cancellationReason,
+          auto_cancelled: true,
+          status: 'CANCELADO',
+          updated_at: now,
+        })
+        .eq('id', raw.id);
+      if (normalized.auditLog[0]) {
+        await supabase
+          .from('agreement_audit_logs')
+          .insert(mapAuditToRow(raw.id, normalized.auditLog[0]));
+      }
+    }
+
+    mapped.push(normalized);
+  }
+  return mapped;
 }
 
 async function fetchAgreementById(
@@ -333,6 +374,10 @@ async function fetchAgreementById(
       cancelled: Boolean(row.cancelled),
       cancelledAt: row.cancelled_at ? String(row.cancelled_at).slice(0, 10) : null,
       cancellationReason: row.cancellation_reason || null,
+      autoCancelled: Boolean(row.auto_cancelled),
+      returned: Boolean(row.returned),
+      returnedAt: row.returned_at ? String(row.returned_at).slice(0, 10) : null,
+      returnReason: row.return_reason || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       installments,
@@ -584,9 +629,11 @@ async function startServer() {
         res.status(404).json({ error: 'Acordo não encontrado.' });
         return;
       }
-      if (existing.cancelled) {
+      if (existing.cancelled || existing.returned) {
         res.status(409).json({
-          error: 'Não é possível registrar pagamento em um acordo cancelado.',
+          error: existing.returned
+            ? 'Não é possível registrar pagamento em um contrato devolvido.'
+            : 'Não é possível registrar pagamento em um acordo cancelado.',
         });
         return;
       }
@@ -736,6 +783,76 @@ async function startServer() {
     } catch (err) {
       console.error('POST cancel agreement error:', err);
       res.status(500).json({ error: 'Erro ao cancelar acordo no Supabase.' });
+    }
+  });
+
+  app.post('/api/agreements/:id/return', async (req, res) => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase não configurado no servidor.' });
+      return;
+    }
+    try {
+      const agreementId = req.params.id;
+      const { returnedAt, reason } = req.body as {
+        returnedAt?: string;
+        reason?: string;
+      };
+      if (!reason || reason.trim().length < 5) {
+        res.status(400).json({ error: 'Informe o motivo da devolução.' });
+        return;
+      }
+
+      const existing = await fetchAgreementById(supabase, agreementId);
+      if (!existing) {
+        res.status(404).json({ error: 'Acordo não encontrado.' });
+        return;
+      }
+      if (existing.returned) {
+        res.status(409).json({ error: 'Este contrato já foi registrado como devolvido.' });
+        return;
+      }
+
+      const cleanDate = (returnedAt || getTodayISO()).slice(0, 10);
+      const now = getNowISO();
+      const preservedPaid = existing.installments.filter((i) => i.status === 'PAGA').length;
+      const removedCount = existing.installments.length - preservedPaid;
+
+      // Retira parcelas em aberto da previsão e preserva integralmente o histórico pago
+      const { error: instErr } = await supabase
+        .from('installments')
+        .update({ status: 'CANCELADA' })
+        .eq('agreement_id', agreementId)
+        .neq('status', 'PAGA');
+      if (instErr) throw instErr;
+
+      const { error: agErr } = await supabase
+        .from('agreements')
+        .update({
+          returned: true,
+          returned_at: cleanDate,
+          return_reason: reason.trim(),
+          status: 'DEVOLVIDO',
+          updated_at: now,
+        })
+        .eq('id', agreementId);
+      if (agErr) throw agErr;
+
+      const logEntry: AuditEntry = {
+        id: generateId('log'),
+        timestamp: now,
+        action: 'DEVOLUCAO',
+        description: `Contrato registrado como devolvido em ${formatDateBR(cleanDate)}. Motivo: ${reason.trim()}. (${removedCount} parcela(s) em aberto retirada(s) da previsão; ${preservedPaid} paga(s) preservada(s)).`,
+      };
+      await supabase
+        .from('agreement_audit_logs')
+        .insert(mapAuditToRow(agreementId, logEntry));
+
+      const updated = await fetchAgreementById(supabase, agreementId);
+      res.json({ agreement: updated });
+    } catch (err) {
+      console.error('POST return agreement error:', err);
+      res.status(500).json({ error: 'Erro ao registrar devolução no Supabase.' });
     }
   });
 

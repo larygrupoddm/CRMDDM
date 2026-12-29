@@ -18,10 +18,14 @@ create table if not exists public.agreements (
   down_payment_due_date date not null,
   recurring_due_day integer not null default 10 check (recurring_due_day between 1 and 31),
   notes text not null default '',
-  status text not null check (status in ('PAGO', 'PARCIALMENTE_PAGO', 'NAO_PAGO', 'EM_ATRASO', 'CANCELADO')),
+  status text not null check (status in ('PAGO', 'PARCIALMENTE_PAGO', 'NAO_PAGO', 'EM_ATRASO', 'CANCELADO', 'DEVOLVIDO')),
   cancelled boolean not null default false,
   cancelled_at date,
   cancellation_reason text,
+  auto_cancelled boolean not null default false,
+  returned boolean not null default false,
+  returned_at date,
+  return_reason text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -45,10 +49,23 @@ create table if not exists public.installments (
 create table if not exists public.agreement_audit_logs (
   id text primary key,
   agreement_id text not null references public.agreements(id) on delete cascade,
-  action text not null check (action in ('CRIACAO', 'EDICAO', 'PAGAMENTO', 'CANCELAMENTO', 'BACKUP_RESTAURADO')),
+  action text not null check (action in ('CRIACAO', 'EDICAO', 'PAGAMENTO', 'CANCELAMENTO', 'DEVOLUCAO', 'BACKUP_RESTAURADO')),
   description text not null,
   created_at timestamptz not null default now()
 );
+
+alter table public.agreements add column if not exists auto_cancelled boolean not null default false;
+alter table public.agreements add column if not exists returned boolean not null default false;
+alter table public.agreements add column if not exists returned_at date;
+alter table public.agreements add column if not exists return_reason text;
+
+alter table public.agreements drop constraint if exists agreements_status_check;
+alter table public.agreements add constraint agreements_status_check
+  check (status in ('PAGO', 'PARCIALMENTE_PAGO', 'NAO_PAGO', 'EM_ATRASO', 'CANCELADO', 'DEVOLVIDO'));
+
+alter table public.agreement_audit_logs drop constraint if exists agreement_audit_logs_action_check;
+alter table public.agreement_audit_logs add constraint agreement_audit_logs_action_check
+  check (action in ('CRIACAO', 'EDICAO', 'PAGAMENTO', 'CANCELAMENTO', 'DEVOLUCAO', 'BACKUP_RESTAURADO'));
 
 create index if not exists idx_agreements_negotiation_date on public.agreements (negotiation_date desc);
 create index if not exists idx_agreements_client_cpf on public.agreements (client_cpf);

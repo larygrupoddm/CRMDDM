@@ -10,6 +10,7 @@ import {
   History,
   Mail,
   Phone,
+  Undo2,
   X,
 } from 'lucide-react';
 import { Agreement, Installment } from '../types/crm';
@@ -42,6 +43,7 @@ interface AgreementDetailDrawerProps {
   onPayInstallment: (agreement: Agreement, installment: Installment) => void;
   onEditAgreement: (agreement: Agreement) => void;
   onCancelAgreement: (agreement: Agreement) => void;
+  onReturnAgreement: (agreement: Agreement) => void;
 }
 
 export function AgreementDetailDrawer({
@@ -52,6 +54,7 @@ export function AgreementDetailDrawer({
   onPayInstallment,
   onEditAgreement,
   onCancelAgreement,
+  onReturnAgreement,
 }: AgreementDetailDrawerProps) {
   const [showCpf, setShowCpf] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -118,7 +121,7 @@ export function AgreementDetailDrawer({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onEditAgreement(agreement)}
@@ -127,7 +130,17 @@ export function AgreementDetailDrawer({
               <Edit3 className="h-3.5 w-3.5" />
               Editar cadastro
             </button>
-            {!agreement.cancelled && metrics.computedStatus !== 'PAGO' && (
+            {!agreement.returned && (
+              <button
+                type="button"
+                onClick={() => onReturnAgreement(agreement)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                Registrar devolução
+              </button>
+            )}
+            {!agreement.cancelled && !agreement.returned && metrics.computedStatus !== 'PAGO' && (
               <button
                 type="button"
                 onClick={() => onCancelAgreement(agreement)}
@@ -202,11 +215,28 @@ export function AgreementDetailDrawer({
             </div>
           </div>
 
+          {/* Aviso de devolução */}
+          {agreement.returned && (
+            <div className="rounded-md border border-indigo-200 bg-indigo-50/70 p-4 text-sm text-indigo-950">
+              <p className="font-semibold">
+                Contrato devolvido em {formatDateBR(agreement.returnedAt)}
+              </p>
+              <p className="mt-1 text-xs text-indigo-900">
+                <strong>Motivo:</strong> {agreement.returnReason || 'Não informado'}
+              </p>
+              <p className="mt-1 text-xs text-indigo-800/80">
+                Parcelas em aberto foram retiradas da previsão do colchão; pagamentos anteriores permanecem preservados no histórico.
+              </p>
+            </div>
+          )}
+
           {/* Aviso de cancelamento */}
           {agreement.cancelled && (
             <div className="rounded-md border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
               <p className="font-semibold text-slate-900">
-                Acordo cancelado em {formatDateBR(agreement.cancelledAt)}
+                {agreement.autoCancelled
+                  ? `Cancelado automaticamente em ${formatDateBR(agreement.cancelledAt)} (10 dias após o vencimento)`
+                  : `Acordo cancelado em ${formatDateBR(agreement.cancelledAt)}`}
               </p>
               <p className="mt-1 text-xs text-slate-600">
                 <strong>Motivo:</strong> {agreement.cancellationReason || 'Não informado'}
@@ -314,7 +344,7 @@ export function AgreementDetailDrawer({
                   {agreement.installments.map((inst) => {
                     const effectiveStatus = resolveInstallmentStatus(
                       inst,
-                      agreement.cancelled,
+                      Boolean(agreement.cancelled || agreement.returned),
                     );
                     const canPay =
                       effectiveStatus === 'PENDENTE' || effectiveStatus === 'VENCIDA';

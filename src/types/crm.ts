@@ -7,7 +7,8 @@ export type AgreementStatus =
   | 'PARCIALMENTE_PAGO'
   | 'NAO_PAGO'
   | 'EM_ATRASO'
-  | 'CANCELADO';
+  | 'CANCELADO'
+  | 'DEVOLVIDO';
 
 export type InstallmentStatus = 'PENDENTE' | 'PAGA' | 'VENCIDA' | 'CANCELADA';
 
@@ -16,6 +17,7 @@ export type AuditAction =
   | 'EDICAO'
   | 'PAGAMENTO'
   | 'CANCELAMENTO'
+  | 'DEVOLUCAO'
   | 'BACKUP_RESTAURADO';
 
 export type ActivePage =
@@ -69,6 +71,10 @@ export interface Agreement {
   cancelled: boolean;
   cancelledAt: string | null; // YYYY-MM-DD
   cancellationReason: string | null;
+  autoCancelled?: boolean;
+  returned?: boolean;
+  returnedAt?: string | null; // YYYY-MM-DD
+  returnReason?: string | null;
   createdAt: string;
   updatedAt: string;
   auditLog: AuditEntry[];
