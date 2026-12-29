@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -16,9 +16,14 @@ import {
 } from 'recharts';
 import { ArrowRight, Plus } from 'lucide-react';
 import { ActivePage, Agreement, AgreementStatus } from '../types/crm';
-import { calculateDashboardSummary } from '../utils/financial';
+import {
+  calculateDashboardSummary,
+  calculateMonthlyGoalSummary,
+} from '../utils/financial';
 import { formatBRL, formatCompactBRL, formatMonthLabel } from '../utils/formatters';
+import { getMonthlyGoalTarget, saveMonthlyGoalTarget } from '../utils/goalStorage';
 import { MonthYearFilter } from '../components/MonthYearFilter';
+import { MonthlyGoalCard } from '../components/MonthlyGoalCard';
 
 interface DashboardPageProps {
   agreements: Agreement[];
@@ -49,10 +54,28 @@ export function DashboardPage({
   onAddAgreement,
   onNavigate,
 }: DashboardPageProps) {
+  const [goalTarget, setGoalTarget] = useState<number>(() =>
+    getMonthlyGoalTarget(selectedMonthKey),
+  );
+
+  useEffect(() => {
+    setGoalTarget(getMonthlyGoalTarget(selectedMonthKey));
+  }, [selectedMonthKey]);
+
   const summary = useMemo(
     () => calculateDashboardSummary(agreements, selectedMonthKey),
     [agreements, selectedMonthKey],
   );
+
+  const goalSummary = useMemo(
+    () => calculateMonthlyGoalSummary(agreements, selectedMonthKey, goalTarget),
+    [agreements, selectedMonthKey, goalTarget],
+  );
+
+  const handleSaveGoalTarget = (nextTarget: number) => {
+    saveMonthlyGoalTarget(selectedMonthKey, nextTarget);
+    setGoalTarget(nextTarget);
+  };
 
   const nonZeroStatusData = summary.statusDistribution.filter((d) => d.count > 0);
   const monthLabel = formatMonthLabel(selectedMonthKey, false);
@@ -81,6 +104,9 @@ export function DashboardPage({
           </button>
         </div>
       </div>
+
+      {/* Meta do mês (Regime de Caixa — pela data real do pagamento) */}
+      <MonthlyGoalCard goal={goalSummary} onSaveTarget={handleSaveGoalTarget} />
 
       {/* Estado vazio amigável */}
       {agreements.length === 0 ? (

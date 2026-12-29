@@ -172,28 +172,32 @@ export function PaymentModal({
             {agreement.cancelled ? (
               agreement.autoCancelled ? (
                 <>
-                  Este acordo está cancelado automaticamente. O pagamento será registrado em{' '}
-                  <strong>{formatMonthLabel(paymentMonthKey, false)}</strong> e, se não houver outra
-                  parcela vencida há 10+ dias, o acordo será reativado automaticamente.
+                  Este acordo está cancelado automaticamente. O pagamento conta para a{' '}
+                  <strong>meta de {formatMonthLabel(paymentMonthKey, false)}</strong> (data do
+                  pagamento) e, se não houver outra parcela vencida há 10+ dias, o acordo será
+                  reativado automaticamente.
                 </>
               ) : (
                 <>
-                  Este acordo está cancelado manualmente. O pagamento será contabilizado no relatório
-                  de <strong>{formatMonthLabel(paymentMonthKey, false)}</strong>; se todas as
-                  parcelas forem quitadas, o acordo passa para <strong>PAGO</strong>.
+                  Este acordo está cancelado manualmente. O pagamento conta para a{' '}
+                  <strong>meta de {formatMonthLabel(paymentMonthKey, false)}</strong> (data do
+                  pagamento); se todas as parcelas forem quitadas, o acordo passa para{' '}
+                  <strong>PAGO</strong>.
                 </>
               )
             ) : isCrossMonth ? (
               <>
-                Este pagamento será contabilizado no relatório de{' '}
-                <strong>{formatMonthLabel(paymentMonthKey, false)}</strong> como recebimento de acordo
-                originado em <strong>{formatMonthLabel(originMonthKey, false)}</strong>. A produção
-                original não será alterada.
+                Este boleto conta para a{' '}
+                <strong>meta de {formatMonthLabel(paymentMonthKey, false)}</strong> (mês efetivo do
+                pagamento), mesmo sendo de acordo originado em{' '}
+                <strong>{formatMonthLabel(originMonthKey, false)}</strong>. A produção original não
+                será alterada.
               </>
             ) : (
               <>
-                Este valor sairá da previsão do colchão e entrará no recebimento realizado de{' '}
-                <strong>{formatMonthLabel(paymentMonthKey, false)}</strong>.
+                Este boleto sairá da previsão do colchão e contará para a{' '}
+                <strong>meta de {formatMonthLabel(paymentMonthKey, false)}</strong> (mês efetivo do
+                pagamento).
               </>
             )}
           </span>

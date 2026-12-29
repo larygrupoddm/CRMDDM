@@ -7,7 +7,8 @@ import {
   Printer,
 } from 'lucide-react';
 import { Agreement } from '../types/crm';
-import { calculateMonthlyReport } from '../utils/financial';
+import { calculateMonthlyGoalSummary, calculateMonthlyReport } from '../utils/financial';
+import { getMonthlyGoalTarget } from '../utils/goalStorage';
 import {
   formatBRL,
   formatCpf,
@@ -40,6 +41,12 @@ export function RelatoriosPage({
   const report = useMemo(
     () => calculateMonthlyReport(agreements, selectedMonthKey),
     [agreements, selectedMonthKey],
+  );
+
+  const goalTarget = getMonthlyGoalTarget(selectedMonthKey);
+  const goalSummary = useMemo(
+    () => calculateMonthlyGoalSummary(agreements, selectedMonthKey, goalTarget),
+    [agreements, selectedMonthKey, goalTarget],
   );
 
   const monthLabel = formatMonthLabel(selectedMonthKey, false);
@@ -144,7 +151,7 @@ export function RelatoriosPage({
 
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
           <p className="text-xs font-medium text-emerald-800">
-            6. Total efetivamente recebido no mês
+            6. Meta realizada (recebido no mês)
           </p>
           <p className="mt-1 font-money text-xl font-bold text-[#15803D]">
             {formatBRL(report.receivedTotal)}
@@ -153,6 +160,16 @@ export function RelatoriosPage({
             Novos: {formatBRL(report.receivedFromNew)} · Antigos:{' '}
             {formatBRL(report.receivedFromOld)}
           </p>
+          {goalSummary.targetAmount > 0 ? (
+            <p className="mt-0.5 text-[11px] font-medium text-emerald-900">
+              {goalSummary.progressPercent.toFixed(1).replace('.', ',')}% da meta de{' '}
+              {formatBRL(goalSummary.targetAmount)}
+            </p>
+          ) : (
+            <p className="mt-0.5 text-[10px] text-emerald-800/80">
+              Conta pela data efetiva do pagamento
+            </p>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-4">

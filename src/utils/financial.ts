@@ -602,6 +602,67 @@ export function getPaymentsForMonth(
   );
 }
 
+export interface MonthlyGoalSummary {
+  monthKey: string;
+  /** Soma de todos os boletos/parcelas cuja data efetiva de pagamento cai neste mês. */
+  realizedAmount: number;
+  paidCount: number;
+  fromPreviousMonthsAmount: number;
+  fromPreviousMonthsCount: number;
+  fromCurrentMonthAmount: number;
+  fromCurrentMonthCount: number;
+  targetAmount: number;
+  progressPercent: number;
+  remainingAmount: number;
+  exceededAmount: number;
+}
+
+/**
+ * Regra de meta mensal (regime de caixa):
+ * Conta exclusivamente os boletos efetivamente pagos dentro do mês informado (paymentDate),
+ * independentemente da data de negociação ou do vencimento original.
+ * Exemplo: acordo feito em 29/11 e pago em 01/12 conta para a meta de dezembro (12).
+ */
+export function calculateMonthlyGoalSummary(
+  agreements: Agreement[],
+  monthKey: string,
+  targetAmount: number = 0,
+): MonthlyGoalSummary {
+  const monthPayments = getPaymentsForMonth(agreements, monthKey);
+  const realizedAmount = roundBRL(
+    monthPayments.reduce((sum, p) => sum + p.receivedAmount, 0),
+  );
+  const previousPayments = monthPayments.filter((p) => p.isFromPreviousMonth);
+  const currentPayments = monthPayments.filter((p) => !p.isFromPreviousMonth);
+
+  const fromPreviousMonthsAmount = roundBRL(
+    previousPayments.reduce((sum, p) => sum + p.receivedAmount, 0),
+  );
+  const fromCurrentMonthAmount = roundBRL(
+    currentPayments.reduce((sum, p) => sum + p.receivedAmount, 0),
+  );
+
+  const safeTarget = Math.max(0, roundBRL(targetAmount || 0));
+  const progressPercent =
+    safeTarget > 0 ? Math.min(999, Math.round((realizedAmount / safeTarget) * 1000) / 10) : 0;
+  const remainingAmount = safeTarget > 0 ? roundBRL(Math.max(0, safeTarget - realizedAmount)) : 0;
+  const exceededAmount = safeTarget > 0 ? roundBRL(Math.max(0, realizedAmount - safeTarget)) : 0;
+
+  return {
+    monthKey,
+    realizedAmount,
+    paidCount: monthPayments.length,
+    fromPreviousMonthsAmount,
+    fromPreviousMonthsCount: previousPayments.length,
+    fromCurrentMonthAmount,
+    fromCurrentMonthCount: currentPayments.length,
+    targetAmount: safeTarget,
+    progressPercent,
+    remainingAmount,
+    exceededAmount,
+  };
+}
+
 /** Lista todas as parcelas não pagas e não canceladas/devolvidas (previstas / vencidas). */
 export function getOpenInstallments(
   agreements: Agreement[],
