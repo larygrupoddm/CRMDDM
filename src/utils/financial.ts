@@ -496,6 +496,15 @@ export function createAgreementFromForm(
   const installments = buildInstallmentsSchedule(input, id);
   const downPayment = input.mode === 'ENTRADA_PARCELAS' ? roundBRL(input.downPaymentAmount) : 0;
 
+  const totalFormatted = formatBRL(roundBRL(input.totalAmount));
+  const installmentsDetail = installments
+    .map((inst) => `${inst.label}: ${formatBRL(inst.expectedAmount)} (venc. ${formatDateBR(inst.dueDate)})`)
+    .join('; ');
+  const creationDescription =
+    installments.length === 1
+      ? `Acordo realizado: 1 parcela — ${installmentsDetail}.`
+      : `Acordo realizado: ${installments.length} parcelas (valor previsto total ${totalFormatted}) — ${installmentsDetail}.`;
+
   const agreement: Agreement = {
     id,
     code,
@@ -531,7 +540,7 @@ export function createAgreementFromForm(
         id: generateId('log'),
         timestamp: now,
         action: 'CRIACAO',
-        description: `Acordo ${code} cadastrado (${installments.length} ${installments.length === 1 ? 'parcela' : 'parcelas'}, origem ${input.origin}).`,
+        description: creationDescription,
       },
     ],
     installments,

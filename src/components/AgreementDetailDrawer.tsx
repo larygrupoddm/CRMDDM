@@ -458,10 +458,10 @@ export function AgreementDetailDrawer({
                 agreement.auditLog.map((entry) => (
                   <div
                     key={entry.id}
-                    className="flex flex-col gap-0.5 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                    className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
                   >
-                    <p className="text-xs text-slate-700">{entry.description}</p>
-                    <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                    <p className="text-xs leading-relaxed text-slate-700">{entry.description}</p>
+                    <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap shrink-0 sm:pt-0.5">
                       {formatDateTimeBR(entry.timestamp)}
                     </span>
                   </div>
